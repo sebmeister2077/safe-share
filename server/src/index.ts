@@ -3,12 +3,19 @@ import { type Express } from 'express-serve-static-core'
 import { Server as ServerClassType } from 'socket.io'
 import { createServer as CreateServerFunctionType } from 'http'
 import corsFunctionType from 'cors'
+import { Kyber } from './kyber'
 
 const express = require('express')
 const rateLimit = require('express-rate-limit') as (passedOptions?: Partial<Options>) => RateLimitRequestHandler
 const { Server } = require('socket.io') as { Server: typeof ServerClassType }
 const { createServer } = require('http') as { createServer: typeof CreateServerFunctionType }
 const cors = require('cors') as typeof corsFunctionType
+const kyber = require('crystals-kyber') as Kyber
+const k = kyber.KeyGen1024()
+
+const c_ss = kyber.Encrypt1024(k[0])
+const ss1 = c_ss[1]
+const ss2 = kyber.Decrypt1024(c_ss[0], k[1])
 
 const app: Express = express() as Express
 const server = createServer(app)
