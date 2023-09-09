@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@builder.io/qwik": "^1.2.6",
+    "crystals-kyber-js": "^0.3.1",
     "socket.io-client": "^4.7.2"
   }
 }

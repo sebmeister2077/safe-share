@@ -20,5 +20,5 @@ type FunctionReturn<Name extends FunctionNames> = Name extends 'KeyGen'
     : Name extends 'Encrypt'
     ? [encapsulation: number[], symmetricKey: Buffer]
     : Name extends 'Decrypt'
-    ? string
+    ? Buffer
     : void

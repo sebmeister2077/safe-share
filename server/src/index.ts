@@ -11,11 +11,6 @@ const { Server } = require('socket.io') as { Server: typeof ServerClassType }
 const { createServer } = require('http') as { createServer: typeof CreateServerFunctionType }
 const cors = require('cors') as typeof corsFunctionType
 const kyber = require('crystals-kyber') as Kyber
-const k = kyber.KeyGen1024()
-
-const c_ss = kyber.Encrypt1024(k[0])
-const ss1 = c_ss[1]
-const ss2 = kyber.Decrypt1024(c_ss[0], k[1])
 
 const app: Express = express() as Express
 const server = createServer(app)
@@ -44,6 +39,13 @@ app.get('/', (req, res) => {
 })
 
 io.on('connection', (socket) => {
+    const [publicKey, secretKey] = kyber.KeyGen1024()
+    socket.emit('pk', publicKey)
+    socket.on('c', function (c) {
+        const ss2 = kyber.Decrypt1024(c, secretKey)
+        console.log(ss2)
+        socket.emit('serversecret', ss2)
+    })
     console.log('user connected')
     socket.on('disconnect', () => {
         console.log('user disconnected')
