@@ -4,38 +4,52 @@ import qwikLogo from './assets/qwik.svg'
 import viteLogo from '/vite.svg'
 import './app.css'
 import { io } from 'socket.io-client'
-import { Kyber1024 } from 'crystals-kyber-js'
 
-declare var ss1: Uint8Array, ss2: Uint8Array
+//symmetric keys
+//no custom message
+import { Kyber512 } from 'crystals-kyber-js'
+//This is slow ~ 4-19 seconds to generate keypairs
+// encryption and decryption 200ms
+// NO custom message
+import { mceliece } from 'mceliece'
+//fast keypair generation. 200ms, asymetric
+//encryption & dec ~20ms
+//NO custom message
+import { ntru } from 'ntru'
+
+// around 2-3 seconds keygen
+// encryption and decryption 30s (Very slow!!)
+//custom message
+import { sphincs } from 'sphincs'
+//3s keygen
+// encryption and decryption 30s (Very slow!!)
+// custom message
+import { superSphincs } from 'supersphincs'
+//100ms keygen asymetric keys
+// encryption & decryption 2-10 ms
+//custom message
+import { superDilithium } from 'superdilithium'
+//~100ms keygen
+//~100ms encryption & dec
+//custom message
+import { falcon } from 'falcon-crypto'
+//~3s keygen
+//6ms encryption & dec
+//custom message
+import { dilithium } from 'dilithium-crystals'
+//max 8ms keygen
+//0.01ms encryption
+//custom message
+import { AeadId, CipherSuite, KdfId, KemId } from 'hpke-js'
+
 export const App = component$(() => {
     const count = useSignal(0)
 
-    useVisibleTask$(() => {
+    useVisibleTask$(async () => {
+        //* GOOD TO KNOW
+        //this sends out 'connection' event throught the event loop or something,
+        //because if code runs in this function it will block the event
         const socket = io('http://localhost:3000')
-        socket.on('pk', async function (pk) {
-            console.log(pk)
-            const sender = new Kyber1024()
-            const [encapsulation, symmetricKey] = await sender.encap(new Uint8Array(pk))
-
-            socket.emit('c', encapsulation)
-            window.ss1 = symmetricKey
-            console.log('client secret: ', symmetricKey)
-        })
-        socket.on('serversecret', (s: ArrayBuffer) => {
-            console.log(s)
-            const arr = [...new Uint8Array(s)]
-
-            window.ss2 = arr
-            console.log('server secret: ', arr)
-            let equal = ss2.length === ss1.length
-            for (let i = 0; i < ss1.length && equal; i++) {
-                equal = ss1[i] === ss2[i]
-            }
-            console.log(equal)
-        })
-        console.log('🚀 ~ file: app.tsx:35 ~ socket.on ~ s:', s)
-        console.log('🚀 ~ file: app.tsx:34 ~ socket.on ~ s:', s)
-        console.log('🚀 ~ file: app.tsx:34 ~ socket.on ~ s:', s)
     })
 
     return (

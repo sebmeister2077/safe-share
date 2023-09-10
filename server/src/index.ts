@@ -39,13 +39,12 @@ app.get('/', (req, res) => {
 })
 
 io.on('connection', (socket) => {
-    const [publicKey, secretKey] = kyber.KeyGen1024()
-    socket.emit('pk', publicKey)
-    socket.on('c', function (c) {
-        const ss2 = kyber.Decrypt1024(c, secretKey)
-        console.log(ss2)
-        socket.emit('serversecret', ss2)
-    })
+    // const [publicKey, secretKey] = kyber.KeyGen512()
+    // socket.emit('pk-kyber', publicKey)
+    // socket.on('c-kyber', function (c) {
+    //     const ss2 = kyber.Decrypt512(c, secretKey)
+    //     socket.emit('ss-kyber', new Uint8Array(ss2))
+    // })
     console.log('user connected')
     socket.on('disconnect', () => {
         console.log('user disconnected')
