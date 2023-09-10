@@ -11,6 +11,7 @@
 - Allow anonymous users? (probably allow it to be a user setting)
 - Ideally the system should only pass data from one client to another
 - Ideally the encryption and decryption should be done on service workers (Idea)
+- Ideally the system should randomize the order of the applied algorithms
 - Don't use all encryption packages from only 1 maintainer 😅
 
 ## Optional
