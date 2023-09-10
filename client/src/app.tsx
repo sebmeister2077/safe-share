@@ -1,7 +1,5 @@
 import { component$, useSignal, useVisibleTask$ } from '@builder.io/qwik'
 
-import qwikLogo from './assets/qwik.svg'
-import viteLogo from '/vite.svg'
 import './app.css'
 import { io } from 'socket.io-client'
 
@@ -41,6 +39,7 @@ import { dilithium } from 'dilithium-crystals'
 //0.01ms encryption
 //custom message
 import { AeadId, CipherSuite, KdfId, KemId } from 'hpke-js'
+import { Layout } from './layout'
 
 export const App = component$(() => {
     const count = useSignal(0)
@@ -53,20 +52,8 @@ export const App = component$(() => {
     })
 
     return (
-        <>
-            <div>
-                <a href="https://vitejs.dev" target="_blank">
-                    <img src={viteLogo} class="logo" alt="Vite logo" />
-                </a>
-                <a href="https://qwik.builder.io" target="_blank">
-                    <img src={qwikLogo} class="logo qwik" alt="Qwik logo" />
-                </a>
-            </div>
-            <h1>Vite + Qwik</h1>
-            <div class="card">
-                <button onClick$={() => count.value++}>count is {count.value}</button>
-            </div>
-            <p class="read-the-docs">Click on the Vite and Qwik logos to learn more</p>
-        </>
+        <Layout>
+            <div>hi</div>
+        </Layout>
     )
 })
