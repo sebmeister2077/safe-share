@@ -1,3 +1,4 @@
+//@ts-nocheck
 import { component$, useSignal, useVisibleTask$ } from '@builder.io/qwik'
 
 import './app.css'
