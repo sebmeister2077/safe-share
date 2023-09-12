@@ -32,7 +32,7 @@ const corsOptions = {
 app.use(limiter)
 app.use(cors(corsOptions))
 
-app.get('/', (req, res) => {
+app.get('/hi', (req, res) => {
     res.send('Hello World!')
 })
 
