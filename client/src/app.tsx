@@ -1,8 +1,7 @@
-//@ts-nocheck
-import { component$, useSignal, useVisibleTask$ } from '@builder.io/qwik';
+import { component$, useSignal, useVisibleTask$, useStore, noSerialize, NoSerialize, useTask$ } from '@builder.io/qwik';
 
 import './app.css';
-import { io } from 'socket.io-client';
+import { Socket, io } from 'socket.io-client';
 
 //symmetric keys
 //no custom message
@@ -43,7 +42,16 @@ import { AeadId, CipherSuite, KdfId, KemId } from 'hpke-js';
 import { Layout } from './layout';
 
 export const App = component$(() => {
-    const count = useSignal(0);
+    const inputSignal = useSignal<HTMLInputElement>();
+    const socketStore = useStore<{ socket: NoSerialize<Socket> | null }>({
+        socket: null,
+    });
+    const name = sessionStorage.getItem('name');
+
+    useTask$(() => {
+        console.log(name);
+        if (name && inputSignal.value) inputSignal.value.value = name;
+    });
 
     useVisibleTask$(async () => {
         //* GOOD TO KNOW
@@ -51,11 +59,30 @@ export const App = component$(() => {
         //because if code runs in this function it will block the event
         const socket = io('http://localhost:3000');
 
-        socket.emit('test', 'hellloooo');
+        socket.on('res', (r) => {
+            console.log(r);
+        });
+        socket.emit('test', `hellloooo from ${name}`);
+        socketStore.socket = noSerialize(socket);
     });
 
     return (
         <Layout>
+            <input ref={inputSignal} />
+            <button
+                onClick$={() => {
+                    if (inputSignal.value) sessionStorage.setItem('name', inputSignal.value.value);
+                }}
+            >
+                Save name
+            </button>
+            <button
+                onClick$={() => {
+                    if (socketStore.socket) socketStore.socket.emit('salut', `Salut from ${name}`);
+                }}
+            >
+                Salut
+            </button>
             <div>hi</div>
         </Layout>
     );

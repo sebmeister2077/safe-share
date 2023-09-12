@@ -1,4 +1,5 @@
-import { MessageBody, SubscribeMessage, WebSocketGateway } from '@nestjs/websockets';
+import { MessageBody, SubscribeMessage, WebSocketGateway, ConnectedSocket } from '@nestjs/websockets';
+import { Socket } from 'dgram';
 
 @WebSocketGateway({
     cors: {
@@ -6,8 +7,12 @@ import { MessageBody, SubscribeMessage, WebSocketGateway } from '@nestjs/websock
     },
 })
 export class MyGateway {
-    @SubscribeMessage('test')
-    onTest(@MessageBody() body: any) {
-        console.log('🚀 ~ file: gateway.ts:13 ~ MyGateway ~ onTest ~ body:', body);
+    @SubscribeMessage('salut')
+    onTest(@MessageBody() body: string, @ConnectedSocket() client: Socket) {
+        console.log(body);
+
+        client.emit('res', 'AI luat teapa');
+
+        return 'ba';
     }
 }
