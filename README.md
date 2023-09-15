@@ -17,6 +17,25 @@
 ## Optional
 - Optionally make the order of the encryption algorithms random
 
+## Diagram of the flow
+
+```mermaid
+    sequenceDiagram
+        participant SourceUser
+        participant Server
+        participant  RecipientUser
+        SourceUser-->Server:Ws Connection
+
+        loop PrivateRoomKeyCreation
+            SourceUser->>SourceUser: Use simple key generator
+        end
+        SourceUser->>Server:Connect to Room 
+        SourceUser->>RecipientUser:Send url
+        RecipientUser-->Server:Ws Connection
+        RecipientUser->>Server:Connect to Room
+        Note over SourceUser, RecipientUser: Users connected!
+        SourceUser->>RecipientUser:Choose files, encrypt them, and send to Recipient
+```
 
 ## Algorithms
 ```ts
