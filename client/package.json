@@ -1,28 +1,38 @@
 {
-  "name": "client",
+  "name": "my-qwik-basic-starter",
+  "description": "Demo App with Routing built-in (recommended)",
+  "engines": {
+    "node": ">=15.0.0"
+  },
   "private": true,
-  "version": "0.0.0",
-  "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc && vite build",
-    "preview": "vite preview"
+    "build": "qwik build",
+    "build.client": "vite build",
+    "build.preview": "vite build --ssr src/entry.preview.tsx",
+    "build.types": "tsc --incremental --noEmit",
+    "deploy": "echo 'Run \"npm run qwik add\" to install a server adapter'",
+    "dev": "vite --mode ssr",
+    "dev.debug": "node --inspect-brk ./node_modules/vite/bin/vite.js --mode ssr --force",
+    "fmt": "prettier --write .",
+    "fmt.check": "prettier --check .",
+    "lint": "eslint \"src/**/*.ts*\"",
+    "preview": "qwik build preview && vite preview --open",
+    "start": "vite --open --mode ssr",
+    "qwik": "qwik"
   },
   "devDependencies": {
-    "typescript": "^5.0.2",
-    "vite": "^4.4.5"
-  },
-  "dependencies": {
-    "@builder.io/qwik": "^1.2.6",
-    "crystals-kyber-js": "^0.3.1",
-    "dilithium-crystals": "^1.0.6",
-    "falcon-crypto": "^1.0.6",
-    "hpke-js": "^1.2.3",
-    "mceliece": "^5.0.4",
-    "ntru": "^4.0.4",
-    "socket.io-client": "^4.7.2",
-    "sphincs": "^3.0.4",
-    "superdilithium": "^2.0.6",
-    "supersphincs": "^8.0.6"
+    "@builder.io/qwik": "^1.2.11",
+    "@builder.io/qwik-city": "^1.2.11",
+    "@types/eslint": "8.44.1",
+    "@types/node": "^20.4.5",
+    "@typescript-eslint/eslint-plugin": "6.2.0",
+    "@typescript-eslint/parser": "6.2.0",
+    "eslint": "8.45.0",
+    "eslint-plugin-qwik": "^1.2.11",
+    "prettier": "3.0.0",
+    "typescript": "5.1.6",
+    "undici": "5.22.1",
+    "vite": "4.4.7",
+    "vite-tsconfig-paths": "4.2.0"
   }
 }
