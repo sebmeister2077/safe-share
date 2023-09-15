@@ -4,8 +4,8 @@ import type { RequestHandler } from '@builder.io/qwik-city';
 
 import Header from '~/components/starter/header/header';
 import Footer from '~/components/starter/footer/footer';
-//@ts-ignore
 import styles from './styles.css?inline';
+
 export const onGet: RequestHandler = async ({ cacheControl }) => {
     // Control caching for this request for best performance and to reduce hosting costs:
     // https://qwik.builder.io/docs/caching/
