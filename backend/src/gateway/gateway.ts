@@ -8,6 +8,7 @@ import { Socket } from 'socket.io';
     },
 })
 export class MyGateway {
+    // https://socket.io/docs/v4/rooms/
     @SubscribeMessage('join-room')
     onJoinRoom(@MessageBody() roomId: string, @ConnectedSocket() client: Socket) {
         client.join(roomId);
