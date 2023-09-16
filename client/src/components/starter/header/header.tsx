@@ -13,11 +13,6 @@ export default component$(() => {
             </div>
             <ul class="flex gap-7">
                 <li>
-                    <a href="https://qwik.builder.io/docs/components/overview/" target="_blank">
-                        Docs
-                    </a>
-                </li>
-                <li>
                     <Link href="/">Home</Link>
                 </li>
                 <li>
@@ -25,6 +20,11 @@ export default component$(() => {
                 </li>
                 <li>
                     <Link href="/receive/">Receive</Link>
+                </li>
+                <li>
+                    <a href="https://qwik.builder.io/docs/components/overview/" target="_blank">
+                        Docs
+                    </a>
                 </li>
             </ul>
         </header>
