@@ -40,15 +40,9 @@ jobs:
         run: |
           echo "COMMIT_SHA=\${GITHUB_SHA}" >> \${GITHUB_ENV}
       
-      - name: LS
-        run: ls
-       
       - name: Zip all files for upload between jobs
         run: Compress-Archive -Path .\backend\* -DestinationPath nest.zip
       
-      - name: LS
-        run: ls
-
       - name: Upload artifact for deployment job
         uses: actions/upload-artifact@v3
         with:
