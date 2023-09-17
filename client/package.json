@@ -39,15 +39,18 @@
     "vite-tsconfig-paths": "4.2.0"
   },
   "dependencies": {
+    "@types/toastr": "^2.1.41",
     "crystals-kyber-js": "^0.3.1",
     "dilithium-crystals": "^1.0.6",
     "falcon-crypto": "^1.0.6",
     "hpke-js": "^1.2.3",
     "mceliece": "^5.0.4",
+    "nanoid": "^5.0.1",
     "ntru": "^4.0.4",
     "socket.io-client": "^4.7.2",
     "sphincs": "^3.0.4",
     "superdilithium": "^2.0.6",
-    "supersphincs": "^8.0.6"
+    "supersphincs": "^8.0.6",
+    "toastr": "^2.1.4"
   }
 }
