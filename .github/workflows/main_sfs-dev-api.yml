@@ -42,12 +42,18 @@ jobs:
       
       - name: LS
         run: ls
+       
+      - name: Zip all files for upload between jobs
+        run: Compress-Archive -Path .\backend\* -DestinationPath nest.zip
+      
+      - name: LS
+        run: ls
 
       - name: Upload artifact for deployment job
         uses: actions/upload-artifact@v3
         with:
           name: node-app
-          path: .
+          path: nest.zip
 
   deploy:
     runs-on: ubuntu-latest
@@ -69,4 +75,13 @@ jobs:
           app-name: 'sfs-dev-api'
           slot-name: 'Production'
           publish-profile: ${{ secrets.AZUREAPPSERVICE_PUBLISHPROFILE_F51F0BFEB62E4371BD9893230A3F2180 }}
-          package: .
+          package: nest.zip
+      - name: Delete zip file
+        run: rm nest.zip
+
+      - name: Run Post-Deployment Script
+        run: |
+          nest start:prod
+
+
+
