@@ -29,6 +29,7 @@ jobs:
                   npm run test --if-present
             - name: LS
               run: |
+                    cd ./backend
                     ls
 
             - name: Upload artifact for deployment job
