@@ -10,7 +10,7 @@ export default component$(() => {
 
     useVisibleTask$(({ track }) => {
         track(() => loc.params.roomId);
-        const socket = io('http://localhost:3000');
+        const socket = io(import.meta.env.PUBLIC_API_URL);
         socket.emit('join-room', loc.params.roomId);
         socketStore.socket = noSerialize(socket);
 

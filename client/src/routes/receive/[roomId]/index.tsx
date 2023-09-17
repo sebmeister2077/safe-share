@@ -2,6 +2,7 @@ import { type NoSerialize, component$, noSerialize, useStore, useVisibleTask$, $
 import { useLocation } from '@builder.io/qwik-city';
 import { type Socket, io } from 'socket.io-client';
 
+import.meta;
 export default component$(() => {
     const loc = useLocation();
     const socketStore = useStore<{ socket: NoSerialize<Socket> | null; userResponse: string }>({ socket: null, userResponse: 'None' });
@@ -9,8 +10,7 @@ export default component$(() => {
 
     useVisibleTask$(({ track }) => {
         track(() => loc.params.roomId);
-
-        const socket = io('http://localhost:3000');
+        const socket = io(import.meta.env.PUBLIC_API_URL);
         socketStore.socket = noSerialize(socket);
         socket.emit('join-room', loc.params.roomId);
         socket.on('send-room', (val) => {
@@ -29,6 +29,7 @@ export default component$(() => {
     return (
         <div class="flex flex-col gap-6 p-8">
             This is receive
+            {process.env.HI}
             <div>{loc.params.roomId}</div>
             <input type="text" bind:value={inputSignal} class="text-black" />
             <button onClick$={sendMessage}>Send message to room</button>

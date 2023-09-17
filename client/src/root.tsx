@@ -26,3 +26,10 @@ export default component$(() => {
         </QwikCityProvider>
     );
 });
+
+declare global {
+    interface ImportMeta {
+        //https://qwik.builder.io/docs/env-variables/#environment-variables
+        env: Record<string, string>;
+    }
+}

@@ -4,7 +4,7 @@ import { Socket } from 'socket.io';
 
 @WebSocketGateway({
     cors: {
-        origin: 'http://localhost:5173',
+        origin: process.env.CLIENT_URL,
     },
 })
 export class MyGateway {
