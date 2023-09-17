@@ -58,8 +58,8 @@ jobs:
         runs-on: ubuntu-latest
         needs: build
         environment:
-            name: 'Development'
-            url: ${{ steps.deploy-to-webapp.outputs.webapp-url }}
+          name: 'Production'
+          url: ${{ steps.deploy-to-webapp.outputs.webapp-url }}
 
         steps:
             - name: Download artifact from build job
@@ -72,7 +72,7 @@ jobs:
               uses: azure/webapps-deploy@v2
               with:
                   app-name: 'sfs-dev-api'
-                  slot-name: 'Development'
+                  slot-name: 'Production'
                   publish-profile: ${{ secrets.AZURE_WEBAPP_PUBLISH_PROFILE }}
                   package: nest.zip
                   
