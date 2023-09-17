@@ -77,14 +77,14 @@ jobs:
           publish-profile: ${{ secrets.AZUREAPPSERVICE_PUBLISHPROFILE_F51F0BFEB62E4371BD9893230A3F2180 }}
           package: nest.zip
 
-      - name: Delete zip file
-        run: rm nest.zip
+      # - name: Delete zip file
+      #   run: rm nest.zip
 
-      - name: LS
-        run: ls
-      - name: Run Post-Deployment Script
-        run: |
-          node dist/main.js
+      # - name: LS
+      #   run: ls
+      # - name: Run Post-Deployment Script
+      #   run: |
+      #     node dist/main.js
 
 
 
