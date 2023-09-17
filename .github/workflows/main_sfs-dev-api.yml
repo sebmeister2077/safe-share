@@ -39,7 +39,9 @@ jobs:
               shell: bash
               run: |
                 echo "COMMIT_SHA=\${GITHUB_SHA}" >> \${GITHUB_ENV}
-              - name: Upload artifact for deployment job
+            - name: LS
+              run: ls
+            - name: Upload artifact for deployment job
               uses: actions/upload-artifact@v2
               with:
                   name: node-app
