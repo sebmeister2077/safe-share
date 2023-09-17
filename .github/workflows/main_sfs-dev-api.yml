@@ -21,7 +21,7 @@ jobs:
               with:
                   node-version: '18.x'
                   cache: 'npm'
-                  cache-dependency-path: ./backend
+                  cache-dependency-path: ./backend/package-lock.json
 
             - name: npm install, build, and test
               run: |
@@ -44,9 +44,6 @@ jobs:
         runs-on: ubuntu-latest
         needs: build
         steps:
-            - name: LS
-              run: ls
-
             - name: Upload artifact for deployment job
               uses: actions/upload-artifact@v2
               with:
