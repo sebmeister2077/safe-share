@@ -40,10 +40,11 @@ jobs:
               run: |
                 echo "COMMIT_SHA=\${GITHUB_SHA}" >> \${GITHUB_ENV}
             - name: LS
-              run: ls
+              run: zip -r nest.zip .\backend\*
 
             - name: Zip all files for upload between jobs
-              run: Compress-Archive -Path .\backend\* -DestinationPath nest.zip
+              # run: Compress-Archive -Path .\backend\* -DestinationPath nest.zip
+              run: tar -czvf nest.tar
 
             - name: LS
               run: ls
@@ -75,7 +76,7 @@ jobs:
                   slot-name: 'Production'
                   publish-profile: ${{ secrets.AZUREAPPSERVICE_PUBLISHPROFILE_4170A45F83904B199EA2BDD1B3C74394 }}
                   package: nest.zip
-                  
+
             - name: Delete zip file
               run: rm nest.zip
 
