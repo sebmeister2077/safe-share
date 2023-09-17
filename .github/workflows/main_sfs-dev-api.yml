@@ -72,7 +72,7 @@ jobs:
               uses: azure/webapps-deploy@v2
               with:
                   app-name: 'sfs-dev-api'
-                  slot-name: 'Production'
+                  slot-name: 'Development'
                   publish-profile: ${{ secrets.AZUREAPPSERVICE_PUBLISHPROFILE_4170A45F83904B199EA2BDD1B3C74394 }}
                   package: nest.zip
                   
