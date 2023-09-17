@@ -1,6 +1,6 @@
-import { type NoSerialize, component$, noSerialize, useStore, useVisibleTask$, $, useSignal } from '@builder.io/qwik';
+import { $, component$, type NoSerialize, noSerialize, useSignal, useStore, useVisibleTask$ } from '@builder.io/qwik';
 import { useLocation } from '@builder.io/qwik-city';
-import { type Socket, io } from 'socket.io-client';
+import { io, type Socket } from 'socket.io-client';
 
 import.meta;
 export default component$(() => {
@@ -27,7 +27,7 @@ export default component$(() => {
     });
 
     return (
-        <div class="flex flex-col gap-6 p-8">
+        <div class="flex flex-col gap-6 p-8 text-white">
             This is receive
             {process.env.HI}
             <div>{loc.params.roomId}</div>
