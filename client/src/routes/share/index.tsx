@@ -1,20 +1,16 @@
 import { component$ } from '@builder.io/qwik';
-import { type DocumentHead, useNavigate } from '@builder.io/qwik-city';
+import { type DocumentHead, Link, useLocation } from '@builder.io/qwik-city';
 import { nanoid } from 'nanoid';
 
 export default component$(() => {
-    const nav = useNavigate();
+    const loc = useLocation();
+    const newRoomId = nanoid();
     return (
         <div>
-            This is share page
-            <button
-                onClick$={() => {
-                    const id = nanoid();
-                    nav(`/share/${id}`);
-                }}
-            >
+            <h2>This is share page</h2>
+            <Link href={loc.url.pathname + '/' + newRoomId} class="text-lg">
                 Create Room
-            </button>
+            </Link>
         </div>
     );
 });

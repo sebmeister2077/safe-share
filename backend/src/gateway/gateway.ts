@@ -1,5 +1,6 @@
+/* eslint-disable @typescript-eslint/no-unused-vars */
 import { MessageBody, SubscribeMessage, WebSocketGateway, ConnectedSocket } from '@nestjs/websockets';
-import { Socket } from 'dgram';
+import { Socket } from 'socket.io';
 
 @WebSocketGateway({
     cors: {
@@ -7,12 +8,14 @@ import { Socket } from 'dgram';
     },
 })
 export class MyGateway {
-    @SubscribeMessage('salut')
-    onTest(@MessageBody() body: string, @ConnectedSocket() client: Socket) {
-        console.log(body);
+    @SubscribeMessage('join-room')
+    onJoinRoom(@MessageBody() roomId: string, @ConnectedSocket() client: Socket) {
+        client.join(roomId);
+        client.to(roomId).emit('user connected');
+    }
 
-        client.emit('res', 'AI luat teapa');
-
-        return 'ba';
+    @SubscribeMessage('send-room')
+    onSendroom(@MessageBody('roomId') roomId: string, @MessageBody('data') data: string, @ConnectedSocket() client: Socket) {
+        client.to(roomId).emit('send-room', data);
     }
 }
