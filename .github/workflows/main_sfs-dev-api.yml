@@ -80,6 +80,8 @@ jobs:
       - name: Delete zip file
         run: rm nest.zip
 
+      - name: LS
+        run: ls
       - name: Run Post-Deployment Script
         run: |
           node dist/main.js
