@@ -81,7 +81,7 @@ jobs:
 
       - name: Run Post-Deployment Script
         run: |
-          nest start:prod
+          node main.js
 
 
 
