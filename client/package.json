@@ -25,6 +25,7 @@
     "crystals-kyber-js": "^0.3.1",
     "dilithium-crystals": "^1.0.6",
     "falcon-crypto": "^1.0.6",
+    "firebase": "^10.4.0",
     "hpke-js": "^1.2.3",
     "mceliece": "^5.0.4",
     "nanoid": "^5.0.1",

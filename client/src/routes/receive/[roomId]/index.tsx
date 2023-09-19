@@ -2,7 +2,6 @@ import { $, component$, type NoSerialize, noSerialize, useSignal, useStore, useV
 import { useLocation } from '@builder.io/qwik-city';
 import { io, type Socket } from 'socket.io-client';
 
-import.meta;
 export default component$(() => {
     const loc = useLocation();
     const socketStore = useStore<{ socket: NoSerialize<Socket> | null; userResponse: string }>({ socket: null, userResponse: 'None' });
