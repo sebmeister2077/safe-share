@@ -1,10 +1,16 @@
-import { $, component$ } from '@builder.io/qwik';
+import { $, component$, useVisibleTask$ } from '@builder.io/qwik';
 import type { DocumentHead } from '@builder.io/qwik-city';
+import { useFirebaseContext } from '~/components/providers/firebase-provider';
 import { getFirebase } from '~/utils/firebaseLoginOptions';
 
 export default component$(() => {
-    const handleClick = $(() => {
-        getFirebase().then(console.log);
+    const ctx = useFirebaseContext();
+
+    useVisibleTask$(() => {
+        console.log(ctx?.auth);
+    });
+    const handleClick = $(async () => {
+        const firebase = await getFirebase();
     });
     return (
         <>

@@ -13,7 +13,11 @@ export default component$(() => {
         socketStore.socket = noSerialize(socket);
         socket.emit('join-room', loc.params.roomId);
         socket.on('send-room', (val) => {
+            console.log('🚀 ~ file: index.tsx:16 ~ socket.on ~ val:', val);
             socketStore.userResponse = val;
+        });
+        socket.on('user-connected', function (otherId) {
+            console.log(`another user connected  otherId:${otherId}  myId:${socket.id}`);
         });
     });
 

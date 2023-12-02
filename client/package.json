@@ -28,6 +28,7 @@
     "firebase": "^10.4.0",
     "hpke-js": "^1.2.3",
     "mceliece": "^5.0.4",
+    "moment": "^2.29.4",
     "nanoid": "^5.0.1",
     "ntru": "^4.0.4",
     "socket.io-client": "^4.7.2",

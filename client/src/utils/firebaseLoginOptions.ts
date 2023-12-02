@@ -12,7 +12,6 @@ export const getFirebase = $(function () {
         messagingSenderId: import.meta.env.PUBLIC_FIREBASE_MESSAGING_SENDER_ID,
         storageBucket: import.meta.env.PUBLIC_FIREBASE_STORAGE_BUCKET,
     };
-    console.log(config);
     const app = initializeApp(config);
     const auth = getAuth(app);
     return { app, auth };
