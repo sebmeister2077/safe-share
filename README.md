@@ -37,7 +37,11 @@
         SourceUser->>RecipientUser:Choose files, encrypt them, and send to Recipient
 ```
 
-## Algorithms
+## Notes
+-Cyphertext can be used with the javascript encrypt() method
+https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/encrypt
+
+## Found Algorithms
 ```ts
 //symmetric keys
 //no custom message
