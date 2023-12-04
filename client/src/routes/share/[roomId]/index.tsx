@@ -1,11 +1,23 @@
-import { type NoSerialize, component$, useSignal, useStore, useVisibleTask$, noSerialize, $ } from '@builder.io/qwik';
+import {
+    type NoSerialize,
+    component$,
+    useSignal,
+    useStore,
+    useVisibleTask$,
+    noSerialize,
+    $,
+    useStylesScoped$,
+    QwikSubmitEvent,
+} from '@builder.io/qwik';
 import { Form, useLocation } from '@builder.io/qwik-city';
 import { type Socket, io } from 'socket.io-client';
 import toastr from 'toastr';
 import { EncryptionTypes, getTextForEncriptionType } from '~/enums/encryptionTypes';
+import styles from './styles.css?inline';
 
 const encryptions = Object.values(EncryptionTypes).filter(Number.isInteger) as EncryptionTypes[];
 export default component$(() => {
+    useStylesScoped$(styles);
     const loc = useLocation();
     const socketStore = useStore<{ socket: NoSerialize<Socket> | null; userResponse: string }>({ socket: null, userResponse: 'None' });
     const inputSignal = useSignal<string>('null');
@@ -23,21 +35,18 @@ export default component$(() => {
             console.log(`another user connected  otherId:${otherId}  myId:${socket.id}`);
         });
     });
-    const sendMessage = $(() => {
+    const sendMessage = $((event: QwikSubmitEvent<HTMLFormElement>, form: HTMLFormElement) => {
         socketStore.socket?.emit('send-room', {
             roomId: loc.params.roomId,
             data: inputSignal.value,
         });
-        inputSignal.value = '';
+        form.reset();
     });
 
     return (
-        <div class="flex flex-col gap-6 p-8 text-white">
+        <form preventdefault:submit class="flex flex-col gap-6 p-8 text-white" onSubmit$={sendMessage}>
             This is roomid {loc.params.roomId}
             url:{' '}
-            <a href={'/receive/' + loc.params.roomId} target="_blank">
-                Open
-            </a>
             <button
                 onClick$={() => {
                     navigator.clipboard.writeText(loc.url.href.replace('share', 'receive')).then(() => {
@@ -45,22 +54,22 @@ export default component$(() => {
                     });
                 }}
             >
-                Copy to clipboard
+                Copy room to clipboard
             </button>
             <input type="text" bind:value={inputSignal} class="text-black" />
-            <button onClick$={sendMessage}>Send message to room</button>
-            <h3>Response from user:{socketStore.userResponse}</h3>
-            <Form>
+            <button type="submit">Send message to room using encryptions</button>
+            <h3>Response from other user: {socketStore.userResponse}</h3>
+            <div class="form">
                 {encryptions.map((type) => {
                     const name = EncryptionTypes[type].toString();
                     return (
-                        <>
-                            <label for={name}>{getTextForEncriptionType(type)}</label>
+                        <div key={type} class="input">
                             <input type="checkbox" name={name} id={name} />
-                        </>
+                            <label for={name}>{getTextForEncriptionType(type)}</label>
+                        </div>
                     );
                 })}
-            </Form>
-        </div>
+            </div>
+        </form>
     );
 });

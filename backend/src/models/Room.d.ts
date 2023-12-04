@@ -1,0 +1,5 @@
+export type Room = {
+    id: string;
+    senderId: string;
+    receiverIds: Set<string>;
+};
