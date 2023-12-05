@@ -20,9 +20,16 @@ export class MyGateway implements OnModuleInit {
             const currentId = socket.id;
             console.log(currentId);
             console.log('Connected asdasdsd');
-
             socket.on('disconnect', (reason) => {
-                this.removeCurrentUserRoom(currentId);
+                const roomsToBeClosed = this.removeCurrentUserRooms(currentId);
+                socket.to(roomsToBeClosed.map((room) => room.id));
+                roomsToBeClosed.forEach((room) => {
+                    socket.leave(room.id);
+                    const otherUserIds = this.server.of('/').adapter.rooms.get(room.id);
+                    otherUserIds.forEach((userId) => {
+                        this.server.of('/').adapter.del(userId, room.id);
+                    });
+                });
             });
         });
     }
@@ -35,12 +42,22 @@ export class MyGateway implements OnModuleInit {
         console.log('join RoomId ', roomId);
     }
 
+    @SubscribeMessage('leave-room')
+    onLeaveRoom(@ConnectedSocket() client: Socket) {
+        const leavingRooms = this.removeCurrentUserFromRooms(client.id);
+        leavingRooms.forEach((r) => {
+            client.leave(r.id);
+        });
+    }
+
     @SubscribeMessage('create-room')
     onCreateRoom(@MessageBody() roomId: string, @ConnectedSocket() client: Socket) {
         const currentUserRoom = this.getCurrentUserRoom(client);
         if (currentUserRoom) {
-            const deletedRoom = this.removeCurrentUserRoom(client.id);
-            client.leave(deletedRoom.id);
+            const deletedRooms = this.removeCurrentUserRooms(client.id);
+            deletedRooms.forEach((r) => {
+                client.leave(r.id);
+            });
         }
         client.join(roomId);
         this.activeRooms.push({ id: roomId, senderId: client.id, receiverIds: new Set() });
@@ -57,12 +74,22 @@ export class MyGateway implements OnModuleInit {
 
     private getCurrentUserRoom(client: Socket): Room | null {
         const currentId = client.id;
-        return this.activeRooms.find((r) => r.senderId === currentId) ?? null;
+        return this.activeRooms.find((r) => r.senderId === currentId || r.receiverIds.has(currentId)) ?? null;
     }
 
-    private removeCurrentUserRoom(currentId: string) {
-        const roomToBeDeleted = this.activeRooms.find((r) => r.senderId === currentId);
+    private removeCurrentUserRooms(currentId: string) {
+        const roomsToBeDeleted = this.activeRooms.filter((r) => r.senderId === currentId);
         this.activeRooms = this.activeRooms.filter((r) => r.senderId !== currentId);
-        return roomToBeDeleted;
+        return roomsToBeDeleted;
+    }
+    private removeCurrentUserFromRooms(currentId: string) {
+        const roomsToBeLeavingFrom = [];
+        this.activeRooms.forEach((room) => {
+            if (room.receiverIds.has(currentId)) {
+                roomsToBeLeavingFrom.push(room.id);
+                room.receiverIds.delete(currentId);
+            }
+        });
+        return roomsToBeLeavingFrom;
     }
 }
