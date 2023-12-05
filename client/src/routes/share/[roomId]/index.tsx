@@ -14,29 +14,34 @@ import { type Socket, io } from 'socket.io-client';
 import toastr from 'toastr';
 import { EncryptionTypes, getTextForEncriptionType } from '~/enums/encryptionTypes';
 import styles from './styles.css?inline';
+import { SocketEventTypes } from '~/enums/socketEventTypes';
 
 const encryptions = Object.values(EncryptionTypes).filter(Number.isInteger) as EncryptionTypes[];
 export default component$(() => {
     useStylesScoped$(styles);
     const loc = useLocation();
     const socketStore = useStore<{ socket: NoSerialize<Socket> | null; userResponse: string }>({ socket: null, userResponse: 'None' });
-    const inputSignal = useSignal<string>('null');
-    useVisibleTask$(({ track }) => {
+    const inputSignal = useSignal<string>('hello');
+
+    useVisibleTask$(({ track, cleanup }) => {
         track(() => loc.params.roomId);
+        cleanup(() => {
+            socket.emit(SocketEventTypes.LeaveRoom);
+        });
         const apiURL = import.meta.env.PUBLIC_API_URL;
         const socket = io(apiURL);
-        socket.emit('join-room', loc.params.roomId);
+        socket.emit(SocketEventTypes.JoinRoom, loc.params.roomId);
         socketStore.socket = noSerialize(socket);
 
-        socket.on('send-room', (val) => {
+        socket.on(SocketEventTypes.SendRoom, (val) => {
             socketStore.userResponse = val;
         });
-        socket.on('user-connected', function (otherId) {
+        socket.on(SocketEventTypes.UserConnected, function (otherId) {
             console.log(`another user connected  otherId:${otherId}  myId:${socket.id}`);
         });
     });
     const sendMessage = $((event: QwikSubmitEvent<HTMLFormElement>, form: HTMLFormElement) => {
-        socketStore.socket?.emit('send-room', {
+        socketStore.socket?.emit(SocketEventTypes.SendRoom, {
             roomId: loc.params.roomId,
             data: inputSignal.value,
         });

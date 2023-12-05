@@ -1,0 +1,7 @@
+export enum SocketEventTypes {
+    LeaveRoom = 'leave-room',
+    JoinRoom = 'join-room',
+    SendRoom = 'send-room',
+    CreateRoom = 'create-room',
+    UserConnected = 'user-connected',
+}

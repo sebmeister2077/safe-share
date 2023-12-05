@@ -2,6 +2,7 @@ import { HttpException, HttpStatus, OnModuleInit, Res } from '@nestjs/common';
 import { MessageBody, SubscribeMessage, WebSocketGateway, ConnectedSocket, WebSocketServer } from '@nestjs/websockets';
 import { response } from 'express';
 import { Socket, Server } from 'socket.io';
+import { SocketEventTypes } from 'src/enums/SocketEventTypes';
 import { Room } from 'src/models/Room';
 
 @WebSocketGateway({
@@ -35,14 +36,14 @@ export class MyGateway implements OnModuleInit {
     }
 
     // https://socket.io/docs/v4/rooms/
-    @SubscribeMessage('join-room')
+    @SubscribeMessage(SocketEventTypes.JoinRoom)
     onJoinRoom(@MessageBody() roomId: string, @ConnectedSocket() client: Socket) {
         client.join(roomId);
-        client.to(roomId).emit('user-connected', client.id);
+        client.to(roomId).emit(SocketEventTypes.UserConnected, client.id);
         console.log('join RoomId ', roomId);
     }
 
-    @SubscribeMessage('leave-room')
+    @SubscribeMessage(SocketEventTypes.LeaveRoom)
     onLeaveRoom(@ConnectedSocket() client: Socket) {
         const leavingRooms = this.removeCurrentUserFromRooms(client.id);
         leavingRooms.forEach((r) => {
@@ -50,7 +51,7 @@ export class MyGateway implements OnModuleInit {
         });
     }
 
-    @SubscribeMessage('create-room')
+    @SubscribeMessage(SocketEventTypes.CreateRoom)
     onCreateRoom(@MessageBody() roomId: string, @ConnectedSocket() client: Socket) {
         const currentUserRoom = this.getCurrentUserRoom(client);
         if (currentUserRoom) {
@@ -62,13 +63,13 @@ export class MyGateway implements OnModuleInit {
         client.join(roomId);
         this.activeRooms.push({ id: roomId, senderId: client.id, receiverIds: new Set() });
     }
-    @SubscribeMessage('send-room')
+    @SubscribeMessage(SocketEventTypes.SendRoom)
     onSendRoom(@MessageBody('roomId') roomId: string, @MessageBody('data') data: string, @ConnectedSocket() client: Socket) {
         const canUserSendMessage = Boolean(this.getCurrentUserRoom(client));
         if (!canUserSendMessage) {
             throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
         }
-        client.to(roomId).emit('send-room', data);
+        client.to(roomId).emit(SocketEventTypes.SendRoom, data);
         console.log('send room: ', data);
     }
 
