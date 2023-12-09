@@ -23,14 +23,7 @@ export class MyGateway implements OnModuleInit {
             console.log('Connected asdasdsd');
             socket.on('disconnect', (reason) => {
                 const roomsToBeClosed = this.removeCurrentUserRooms(currentId);
-                socket.to(roomsToBeClosed.map((room) => room.id));
-                roomsToBeClosed.forEach((room) => {
-                    socket.leave(room.id);
-                    const otherUserIds = this.server.of('/').adapter.rooms.get(room.id);
-                    otherUserIds.forEach((userId) => {
-                        this.server.of('/').adapter.del(userId, room.id);
-                    });
-                });
+                socket.to(roomsToBeClosed.map((room) => room.id)).emit(SocketEventTypes.LeaveRoom);
             });
         });
     }

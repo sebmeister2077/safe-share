@@ -7,14 +7,16 @@ import {
     noSerialize,
     $,
     useStylesScoped$,
-    QwikSubmitEvent,
+    type QwikSubmitEvent,
 } from '@builder.io/qwik';
 import { Form, useLocation } from '@builder.io/qwik-city';
 import { type Socket, io } from 'socket.io-client';
 import toastr from 'toastr';
 import { EncryptionTypes, getTextForEncriptionType } from '~/enums/encryptionTypes';
 import styles from './styles.css?inline';
-import { SocketEventTypes } from '~/enums/socketEventTypes';
+import { SocketEventTypes } from '~/enums/SocketEventTypes';
+import { encryptData } from '~/utils/encryption/encryptData';
+import { decryptData } from '~/utils/encryption/decryptData';
 
 const encryptions = Object.values(EncryptionTypes).filter(Number.isInteger) as EncryptionTypes[];
 export default component$(() => {
@@ -39,6 +41,20 @@ export default component$(() => {
         socket.on(SocketEventTypes.UserConnected, function (otherId) {
             console.log(`another user connected  otherId:${otherId}  myId:${socket.id}`);
         });
+
+        // console.log('testing encryption...');
+        // const message = 'Hello';
+        // const bytes = new TextEncoder().encode(message);
+
+        // encryptData(bytes, EncryptionTypes.sphincs).then((opts) => {
+        //     if (!opts) return;
+        //     const { encryptedData, publicKey } = opts;
+
+        //     decryptData(encryptedData, { publicKey, type: EncryptionTypes.sphincs }).then((res) => {
+        //         if (!res) return;
+        //         console.log('Decrypted: ', new TextDecoder().decode(res));
+        //     });
+        // });
     });
     const sendMessage = $((event: QwikSubmitEvent<HTMLFormElement>, form: HTMLFormElement) => {
         socketStore.socket?.emit(SocketEventTypes.SendRoom, {

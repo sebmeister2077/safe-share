@@ -1,8 +1,8 @@
 export enum EncryptionTypes {
-    'crystals-kyber-js',
-    'falcon-crypto',
-    'dilithium-crystals',
-    'hpke-js',
+    crystalsKyber,
+    dilithiumCrystals,
+    hpkeJs,
+    falcon,
     mceliece,
     ntru,
     sphincs,
@@ -12,14 +12,14 @@ export enum EncryptionTypes {
 
 export function getTextForEncriptionType(type: EncryptionTypes): string {
     switch (type) {
-        case EncryptionTypes['crystals-kyber-js']:
+        case EncryptionTypes.crystalsKyber:
             return 'Crystals Kyber';
-        case EncryptionTypes['dilithium-crystals']:
+        case EncryptionTypes.dilithiumCrystals:
             return 'Dilithium Crystals';
-        case EncryptionTypes['falcon-crypto']:
-            return 'Falcon Crypto';
-        case EncryptionTypes['hpke-js']:
+        case EncryptionTypes.hpkeJs:
             return 'HPKE';
+        case EncryptionTypes.falcon:
+            return 'Falcon Crypto';
         case EncryptionTypes.mceliece:
             return 'McEliece';
         case EncryptionTypes.ntru:

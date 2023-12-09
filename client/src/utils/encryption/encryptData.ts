@@ -5,11 +5,12 @@ import { superSphincs } from 'supersphincs';
 import { superDilithium } from 'superdilithium';
 import { falcon } from 'falcon-crypto';
 import { dilithium } from 'dilithium-crystals';
-import {} from 'hpke-js';
+import { AeadId, CipherSuite, KdfId, KemId } from 'hpke-js';
 
-export async function encryptData(
+export async function encryptData<Type extends EncryptionTypes>(
     data: Uint8Array,
-    type: EncryptionTypes,
+    type: Type,
+    recipientPublicKey?: Type extends EncryptionTypes.hpkeJs ? CryptoKey : never,
 ): Promise<Record<'publicKey' | 'encryptedData', Uint8Array> | null> {
     switch (type) {
         case EncryptionTypes.sphincs: {
@@ -38,9 +39,27 @@ export async function encryptData(
             return { encryptedData, publicKey };
         }
         case EncryptionTypes.hpkeJs: {
-            throw new Error('Not implemented');
+            if (!recipientPublicKey) return null;
+            const sender = await hpkeJsSuite.createSenderContext({
+                recipientPublicKey: recipientPublicKey,
+            });
+            const buffer = await sender.seal(data);
+            const encryptedData = Uint8Array.from(buffer);
+            return { encryptedData, publicKey: Uint8Array.of() };
         }
         default:
             return null;
+    }
+}
+
+export const hpkeJsSuite = new CipherSuite({
+    kem: KemId.DhkemP256HkdfSha256,
+    kdf: KdfId.HkdfSha256,
+    aead: AeadId.Aes128Gcm,
+});
+
+declare global {
+    interface Uint8ArrayConstructor {
+        from(arrayLike: Iterable<number> | ArrayBuffer, mapfn?: (v: number, k: number) => number, thisArg?: any): Uint8Array;
     }
 }

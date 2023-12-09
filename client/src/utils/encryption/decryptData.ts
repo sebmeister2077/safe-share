@@ -5,16 +5,18 @@ import { superSphincs } from 'supersphincs';
 import { superDilithium } from 'superdilithium';
 import { falcon } from 'falcon-crypto';
 import { dilithium } from 'dilithium-crystals';
+import { hpkeJsSuite } from './encryptData';
 
-type ExtraData = MakeConditionalType<
-    { publicKey: Uint8Array },
-    | EncryptionTypes.sphincs
-    | EncryptionTypes.supersphincs
-    | EncryptionTypes.superdilithium
-    | EncryptionTypes.falcon
-    | EncryptionTypes.dilithiumCrystals
-    | EncryptionTypes.hpkeJs
->;
+type ExtraData =
+    | MakeConditionalType<
+          { publicKey: Uint8Array },
+          | EncryptionTypes.sphincs
+          | EncryptionTypes.supersphincs
+          | EncryptionTypes.superdilithium
+          | EncryptionTypes.falcon
+          | EncryptionTypes.dilithiumCrystals
+      >
+    | MakeConditionalType<{ privateKey: CryptoKey; enc: Uint8Array }, EncryptionTypes.hpkeJs>;
 export async function decryptData(data: Uint8Array, opts: ExtraData): Promise<Uint8Array | null> {
     switch (opts.type) {
         case EncryptionTypes.sphincs: {
@@ -38,7 +40,13 @@ export async function decryptData(data: Uint8Array, opts: ExtraData): Promise<Ui
             return await dilithium.open(data, publicKey);
         }
         case EncryptionTypes.hpkeJs: {
-            throw new Error('Not implemented');
+            const { privateKey, enc } = opts;
+            const receiver = await hpkeJsSuite.createRecipientContext({
+                recipientKey: privateKey,
+                enc,
+            });
+            const buffer = await receiver.open(data);
+            return Uint8Array.from(buffer);
         }
         default:
             return null;

@@ -1,6 +1,7 @@
 import { $, component$, type NoSerialize, noSerialize, useSignal, useStore, useVisibleTask$ } from '@builder.io/qwik';
 import { useLocation } from '@builder.io/qwik-city';
 import { io, type Socket } from 'socket.io-client';
+import { encryptData } from '~/utils/encryption/encryptData';
 
 export default component$(() => {
     const loc = useLocation();
