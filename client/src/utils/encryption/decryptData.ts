@@ -7,6 +7,7 @@ import { falcon } from 'falcon-crypto';
 import { dilithium } from 'dilithium-crystals';
 import { hpkeJsSuite } from './encryptData';
 import { ntru } from 'ntru';
+import { Kyber1024 } from 'crystals-kyber-js';
 
 type ExtraData =
     | MakeConditionalType<
@@ -18,7 +19,10 @@ type ExtraData =
           | EncryptionTypes.dilithiumCrystals
       >
     | MakeConditionalType<{ privateKey: CryptoKey; enc: Uint8Array }, EncryptionTypes.hpkeJs>
-    | MakeConditionalType<{ privateKey: Uint8Array; cypherText: Uint8Array; iv: Uint8Array }, EncryptionTypes.ntru>;
+    | MakeConditionalType<
+          { privateKey: Uint8Array; cypherText: Uint8Array; iv: Uint8Array },
+          EncryptionTypes.ntru | EncryptionTypes.crystalsKyber
+      >;
 export async function decryptData(data: Uint8Array, opts: ExtraData): Promise<Uint8Array | null> {
     switch (opts.type) {
         case EncryptionTypes.sphincs: {
@@ -65,12 +69,26 @@ export async function decryptData(data: Uint8Array, opts: ExtraData): Promise<Ui
 
             return new Uint8Array(encryptedData);
         }
+        case EncryptionTypes.crystalsKyber: {
+            const { privateKey, cypherText, iv } = opts;
+            const recipient = new Kyber1024();
+            const secret = await recipient.decap(cypherText, privateKey);
+
+            const algorithm: Parameters<typeof crypto.subtle.encrypt>[0] = {
+                name: 'AES-GCM',
+                iv,
+            };
+            const key = await crypto.subtle.importKey('raw', secret, algorithm, false, ['decrypt']);
+            const encryptedData = await crypto.subtle.decrypt(algorithm, key, data);
+
+            return new Uint8Array(encryptedData);
+        }
         default:
             return null;
     }
 }
 
 const decoder = new TextDecoder();
-export function decodeText(encoded: Uint8Array): string{
-    return decoder.decode(encoded)
+export function decodeText(encoded: Uint8Array): string {
+    return decoder.decode(encoded);
 }
