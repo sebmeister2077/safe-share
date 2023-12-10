@@ -57,7 +57,7 @@ export class MyGateway implements OnModuleInit {
         this.activeRooms.push({ id: roomId, senderId: client.id, receiverIds: new Set() });
     }
     @SubscribeMessage(SocketEventTypes.SendRoom)
-    onSendRoom(@MessageBody('roomId') roomId: string, @MessageBody('data') data: string, @ConnectedSocket() client: Socket) {
+    onSendRoom(@MessageBody('roomId') roomId: string, @MessageBody('data') data: Uint8Array, @ConnectedSocket() client: Socket) {
         const canUserSendMessage = Boolean(this.getCurrentUserRoom(client));
         if (!canUserSendMessage) {
             throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);

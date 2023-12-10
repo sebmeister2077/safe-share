@@ -106,7 +106,7 @@ export async function encryptData<Type extends EncryptionTypes>(
 
             const iv = crypto.getRandomValues(new Uint8Array(24));
             const algorithm: Parameters<typeof crypto.subtle.encrypt>[0] = {
-                name: 'AES-GCM',
+                name: SUBTLE_ENCRYPTION_ALGORITHM,
                 iv,
                 length: 256, // Key length in bits (modify according to your needs)
             };
@@ -121,7 +121,7 @@ export async function encryptData<Type extends EncryptionTypes>(
 
             const iv = crypto.getRandomValues(new Uint8Array(24));
             const algorithm: Parameters<typeof crypto.subtle.encrypt>[0] = {
-                name: 'AES-GCM',
+                name: SUBTLE_ENCRYPTION_ALGORITHM,
                 iv,
                 length: 256, // Key length in bits (modify according to your needs)
             };
@@ -137,7 +137,7 @@ export async function encryptData<Type extends EncryptionTypes>(
 
             const iv = crypto.getRandomValues(new Uint8Array(24));
             const algorithm: Parameters<typeof crypto.subtle.encrypt>[0] = {
-                name: 'AES-GCM',
+                name: SUBTLE_ENCRYPTION_ALGORITHM,
                 iv,
                 length: 256, // Key length in bits (modify according to your needs)
             };
@@ -150,6 +150,27 @@ export async function encryptData<Type extends EncryptionTypes>(
     }
 }
 
+export async function encryptMultipleTimes<Options extends readonly ({ type: EncryptionTypes } & Input)[]>(
+    data: Uint8Array,
+    encryptionOptions: Options,
+): Promise<{
+    encryptedData: Uint8Array;
+    otherReturned: ExtractArr<Options>;
+} | null> {
+    if (encryptionOptions.length === 0) return null;
+    let encrypted = data;
+    const extraData: Omit<EncryptionOutput, 'encryptedData'>[] = [];
+    for (const option of encryptionOptions) {
+        const result = await encryptData(encrypted, option);
+        if (result == null) return null;
+        const { encryptedData, ...other } = result;
+        encrypted = encryptedData;
+        extraData.push(other);
+    }
+    return { encryptedData: encrypted, otherReturned: extraData as any };
+}
+
+export const SUBTLE_ENCRYPTION_ALGORITHM = 'AES-GCM';
 export const hpkeJsSuite = new CipherSuite({
     kem: KemId.DhkemP256HkdfSha256,
     kdf: KdfId.HkdfSha256,
@@ -160,3 +181,10 @@ const encoder = new TextEncoder();
 export function encodeText(message: string): Uint8Array {
     return encoder.encode(message);
 }
+type ExtractArr<Arr extends readonly { type: EncryptionTypes }[]> = Arr extends readonly [{ type: infer First }, ...infer Rest]
+    ? First extends EncryptionTypes
+        ? Rest extends { type: EncryptionTypes }[]
+            ? readonly [PickFromConditionalType<EncryptionOutput, First>, ...ExtractArr<Rest>]
+            : readonly [1]
+        : readonly [2]
+    : readonly [3];
