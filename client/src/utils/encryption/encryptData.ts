@@ -8,6 +8,7 @@ import { dilithium } from 'dilithium-crystals';
 import { AeadId, CipherSuite, KdfId, KemId } from 'hpke-js';
 import { ntru } from 'ntru';
 import { Kyber1024 } from 'crystals-kyber-js';
+import { mceliece } from 'mceliece';
 
 export type EncryptionOutput = {
     encryptedData: Uint8Array;
@@ -33,7 +34,7 @@ export type EncryptionOutput = {
               cypherText: Uint8Array;
               iv: Uint8Array;
           },
-          EncryptionTypes.ntru | EncryptionTypes.crystalsKyber
+          EncryptionTypes.ntru | EncryptionTypes.crystalsKyber | EncryptionTypes.mceliece
       >
 );
 type Input =
@@ -55,7 +56,7 @@ type Input =
           {
               recipientPublicKey: Uint8Array;
           },
-          EncryptionTypes.ntru | EncryptionTypes.crystalsKyber
+          EncryptionTypes.ntru | EncryptionTypes.crystalsKyber | EncryptionTypes.mceliece
       >;
 export async function encryptData<Type extends EncryptionTypes>(
     data: Uint8Array,
@@ -102,6 +103,21 @@ export async function encryptData<Type extends EncryptionTypes>(
         case EncryptionTypes.ntru: {
             const { recipientPublicKey } = opts as PickFromConditionalType<Input, typeof opts.type>;
             const { cyphertext: cypherText, secret } = await ntru.encrypt(recipientPublicKey);
+
+            const iv = crypto.getRandomValues(new Uint8Array(24));
+            const algorithm: Parameters<typeof crypto.subtle.encrypt>[0] = {
+                name: 'AES-GCM',
+                iv,
+                length: 256, // Key length in bits (modify according to your needs)
+            };
+            const key = await crypto.subtle.importKey('raw', secret, algorithm, false, ['encrypt']);
+            const encryptedData = await crypto.subtle.encrypt(algorithm, key, data);
+
+            return { encryptedData: new Uint8Array(encryptedData), type: opts.type, cypherText, iv };
+        }
+        case EncryptionTypes.mceliece: {
+            const { recipientPublicKey } = opts as PickFromConditionalType<Input, typeof opts.type>;
+            const { cyphertext: cypherText, secret } = await mceliece.encrypt(recipientPublicKey);
 
             const iv = crypto.getRandomValues(new Uint8Array(24));
             const algorithm: Parameters<typeof crypto.subtle.encrypt>[0] = {

@@ -1,6 +1,7 @@
 import { $, component$, useVisibleTask$ } from '@builder.io/qwik';
 import type { DocumentHead } from '@builder.io/qwik-city';
 import { Kyber1024 } from 'crystals-kyber-js';
+import { mceliece } from 'mceliece';
 import { ntru } from 'ntru';
 import { useFirebaseContext } from '~/components/providers/firebase-provider';
 import { EncryptionTypes } from '~/enums/encryptionTypes';
@@ -14,15 +15,13 @@ export default component$(() => {
         const message = 'Hello there hooman how are you today huh?';
         const encoded = new TextEncoder().encode(message);
 
-        const idk = new Kyber1024();
-
-        idk.generateKeyPair().then(([publicKey, privateKey]) => {
-            encryptData(encoded, { type: EncryptionTypes.crystalsKyber, recipientPublicKey: publicKey }).then((result) => {
+        mceliece.keyPair().then(({ publicKey, privateKey }) => {
+            encryptData(encoded, { type: EncryptionTypes.mceliece, recipientPublicKey: publicKey }).then((result) => {
                 if (!result) return;
                 const { cypherText, encryptedData, iv } = result as PickFromConditionalType<EncryptionOutput, EncryptionTypes.ntru>;
                 console.log('🚀 ~ file: index.tsx:23 ~ encryptData ~ encryptedData:', decodeText(cypherText));
                 decryptData(encryptedData, {
-                    type: EncryptionTypes.crystalsKyber,
+                    type: EncryptionTypes.mceliece,
                     cypherText,
                     privateKey,
                     iv,

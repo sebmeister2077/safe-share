@@ -8,6 +8,7 @@ import { dilithium } from 'dilithium-crystals';
 import { hpkeJsSuite } from './encryptData';
 import { ntru } from 'ntru';
 import { Kyber1024 } from 'crystals-kyber-js';
+import { mceliece } from 'mceliece';
 
 type ExtraData =
     | MakeConditionalType<
@@ -21,7 +22,7 @@ type ExtraData =
     | MakeConditionalType<{ privateKey: CryptoKey; enc: Uint8Array }, EncryptionTypes.hpkeJs>
     | MakeConditionalType<
           { privateKey: Uint8Array; cypherText: Uint8Array; iv: Uint8Array },
-          EncryptionTypes.ntru | EncryptionTypes.crystalsKyber
+          EncryptionTypes.ntru | EncryptionTypes.crystalsKyber | EncryptionTypes.mceliece
       >;
 export async function decryptData(data: Uint8Array, opts: ExtraData): Promise<Uint8Array | null> {
     switch (opts.type) {
@@ -59,6 +60,19 @@ export async function decryptData(data: Uint8Array, opts: ExtraData): Promise<Ui
         case EncryptionTypes.ntru: {
             const { privateKey, cypherText, iv } = opts;
             const secret = await ntru.decrypt(cypherText, privateKey);
+
+            const algorithm: Parameters<typeof crypto.subtle.encrypt>[0] = {
+                name: 'AES-GCM',
+                iv,
+            };
+            const key = await crypto.subtle.importKey('raw', secret, algorithm, false, ['decrypt']);
+            const encryptedData = await crypto.subtle.decrypt(algorithm, key, data);
+
+            return new Uint8Array(encryptedData);
+        }
+        case EncryptionTypes.mceliece: {
+            const { privateKey, cypherText, iv } = opts;
+            const secret = await mceliece.decrypt(cypherText, privateKey);
 
             const algorithm: Parameters<typeof crypto.subtle.encrypt>[0] = {
                 name: 'AES-GCM',
