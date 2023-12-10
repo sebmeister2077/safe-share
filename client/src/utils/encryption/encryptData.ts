@@ -1,51 +1,117 @@
 import { EncryptionTypes } from '~/enums/encryptionTypes';
 import { sphincs } from 'sphincs';
-import { type MakeConditionalType } from '~/models/UtilityTypes';
+import { type PickFromConditionalType, type MakeConditionalType } from '~/models/UtilityTypes';
 import { superSphincs } from 'supersphincs';
 import { superDilithium } from 'superdilithium';
 import { falcon } from 'falcon-crypto';
 import { dilithium } from 'dilithium-crystals';
 import { AeadId, CipherSuite, KdfId, KemId } from 'hpke-js';
+import { ntru } from 'ntru';
 
+export type EncryptionOutput = {
+    encryptedData: Uint8Array;
+} & (
+    | MakeConditionalType<
+          {
+              publicKey: Uint8Array;
+          },
+          | EncryptionTypes.sphincs
+          | EncryptionTypes.supersphincs
+          | EncryptionTypes.superdilithium
+          | EncryptionTypes.falcon
+          | EncryptionTypes.dilithiumCrystals
+      >
+    | MakeConditionalType<
+          {
+              enc: ArrayBuffer;
+          },
+          EncryptionTypes.hpkeJs
+      >
+    | MakeConditionalType<
+          {
+              cypherText: Uint8Array;
+              iv: Uint8Array;
+          },
+          EncryptionTypes.ntru
+      >
+);
+type Input =
+    | MakeConditionalType<
+          {},
+          | EncryptionTypes.sphincs
+          | EncryptionTypes.supersphincs
+          | EncryptionTypes.superdilithium
+          | EncryptionTypes.falcon
+          | EncryptionTypes.dilithiumCrystals
+      >
+    | MakeConditionalType<
+          {
+              recipientPublicKey: CryptoKey;
+          },
+          EncryptionTypes.hpkeJs
+      >
+    | MakeConditionalType<
+          {
+              recipientPublicKey: Uint8Array;
+          },
+          EncryptionTypes.ntru
+      >;
 export async function encryptData<Type extends EncryptionTypes>(
     data: Uint8Array,
-    type: Type,
-    recipientPublicKey?: Type extends EncryptionTypes.hpkeJs ? CryptoKey : never,
-): Promise<Record<'publicKey' | 'encryptedData', Uint8Array> | null> {
-    switch (type) {
+    opts: { type: Type } & Input,
+): Promise<null | EncryptionOutput> {
+    switch (opts.type) {
+        //Message type encryptions
         case EncryptionTypes.sphincs: {
             const { privateKey, publicKey } = await sphincs.keyPair();
             const encryptedData = await sphincs.sign(data, privateKey);
-            return { encryptedData, publicKey };
+            return { encryptedData, publicKey, type: opts.type };
         }
         case EncryptionTypes.supersphincs: {
             const { privateKey, publicKey } = await superSphincs.keyPair();
             const encryptedData = await superSphincs.sign(data, privateKey);
-            return { encryptedData, publicKey };
+            return { encryptedData, publicKey, type: opts.type };
         }
         case EncryptionTypes.superdilithium: {
             const { privateKey, publicKey } = await superDilithium.keyPair();
             const encryptedData = await superDilithium.sign(data, privateKey);
-            return { encryptedData, publicKey };
+            return { encryptedData, publicKey, type: opts.type };
         }
         case EncryptionTypes.falcon: {
             const { privateKey, publicKey } = await falcon.keyPair();
             const encryptedData = await falcon.sign(data, privateKey);
-            return { encryptedData, publicKey };
+            return { encryptedData, publicKey, type: opts.type };
         }
         case EncryptionTypes.dilithiumCrystals: {
             const { privateKey, publicKey } = await dilithium.keyPair();
             const encryptedData = await dilithium.sign(data, privateKey);
-            return { encryptedData, publicKey };
+            return { encryptedData, publicKey, type: opts.type };
         }
         case EncryptionTypes.hpkeJs: {
-            if (!recipientPublicKey) return null;
+            const { recipientPublicKey } = opts as PickFromConditionalType<Input, typeof opts.type>;
             const sender = await hpkeJsSuite.createSenderContext({
                 recipientPublicKey: recipientPublicKey,
             });
             const buffer = await sender.seal(data);
-            const encryptedData = Uint8Array.from(buffer);
-            return { encryptedData, publicKey: Uint8Array.of() };
+            const encryptedData = new Uint8Array(buffer);
+            return { encryptedData, type: opts.type, enc: sender.enc };
+        }
+
+        //Code based encryptions
+        case EncryptionTypes.ntru: {
+            const { recipientPublicKey } = opts as PickFromConditionalType<Input, typeof opts.type>;
+            const { cyphertext: cypherText, secret } = await ntru.encrypt(recipientPublicKey);
+
+            const iv = crypto.getRandomValues(new Uint8Array(24));
+            const algorithm: Parameters<typeof crypto.subtle.encrypt>[0] = {
+                name: 'AES-GCM',
+                iv,
+                length: 256, // Key length in bits (modify according to your needs)
+            };
+            const key = await crypto.subtle.importKey('raw', secret, algorithm, false, ['encrypt']);
+            const encryptedData = await crypto.subtle.encrypt(algorithm, key, data);
+
+            return { encryptedData: new Uint8Array(encryptedData), type: opts.type, cypherText, iv };
         }
         default:
             return null;
@@ -58,8 +124,7 @@ export const hpkeJsSuite = new CipherSuite({
     aead: AeadId.Aes128Gcm,
 });
 
-declare global {
-    interface Uint8ArrayConstructor {
-        from(arrayLike: Iterable<number> | ArrayBuffer, mapfn?: (v: number, k: number) => number, thisArg?: any): Uint8Array;
-    }
+const encoder = new TextEncoder();
+export function decodeText(message: string): Uint8Array {
+    return encoder.encode(message);
 }

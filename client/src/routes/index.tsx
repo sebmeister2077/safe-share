@@ -1,23 +1,44 @@
 import { $, component$, useVisibleTask$ } from '@builder.io/qwik';
 import type { DocumentHead } from '@builder.io/qwik-city';
+import { ntru } from 'ntru';
 import { useFirebaseContext } from '~/components/providers/firebase-provider';
+import { EncryptionTypes } from '~/enums/encryptionTypes';
+import { PickFromConditionalType } from '~/models/UtilityTypes';
+import { decryptData } from '~/utils/encryption/decryptData';
+import { EncryptionOutput, encryptData, hpkeJsSuite } from '~/utils/encryption/encryptData';
 import { getFirebase } from '~/utils/firebaseLoginOptions';
 
 export default component$(() => {
-    const ctx = useFirebaseContext();
+    useVisibleTask$(async () => {
+        const message = 'Hello there hooman how are you today huh?';
+        const encoded = new TextEncoder().encode(message);
 
-    useVisibleTask$(() => {
-        console.log(ctx?.auth);
+        ntru.keyPair().then(({ publicKey, privateKey }) => {
+            encryptData(encoded, { type: EncryptionTypes.ntru, recipientPublicKey: publicKey }).then((result) => {
+                if (!result) return;
+                const { cypherText, encryptedData, iv } = result as PickFromConditionalType<EncryptionOutput, EncryptionTypes.ntru>;
+                decryptData(encryptedData, {
+                    type: EncryptionTypes.ntru,
+                    cypherText,
+                    privateKey,
+                    iv,
+                }).then((decoded) => {
+                    if (!decoded) return;
+                    const decodedMessage = new TextDecoder().decode(decoded);
+                    console.log('🚀 ~ file: index.tsx:27 ~ encryptData ~ decodedMessage:', decodedMessage);
+                });
+            });
+        });
+
+        // const {privateKey,publicKey } =await hpkeJsSuite.kem.generateKeyPair()
+        // const encryption = await encryptData(new TextEncoder().encode(message), EncryptionTypes.hpkeJs, publicKey)
+        // if (!encryption) return;
+        // const { encryptedData } = encryption
+
+        // decryptData(encryptedData,{enc:hpkeJsSuite.kem.});
     });
-    const handleClick = $(async () => {
-        const firebase = await getFirebase();
-    });
-    return (
-        <>
-            Home page
-            <button onClick$={handleClick}>Click test</button>
-        </>
-    );
+
+    return <>Home page</>;
 });
 
 export const head: DocumentHead = {
