@@ -9,6 +9,7 @@ import { AeadId, CipherSuite, KdfId, KemId } from 'hpke-js';
 import { ntru } from 'ntru';
 import { Kyber1024 } from 'crystals-kyber-js';
 import { mceliece } from 'mceliece';
+import { $, noSerialize } from '@builder.io/qwik';
 
 export type EncryptionOutput = {
     encryptedData: Uint8Array;
@@ -58,7 +59,7 @@ type Input =
           },
           EncryptionTypes.ntru | EncryptionTypes.crystalsKyber | EncryptionTypes.mceliece
       >;
-export async function encryptData<Type extends EncryptionTypes>(
+export const encryptData = $(async function <Type extends EncryptionTypes>(
     data: Uint8Array,
     opts: { type: Type } & Input,
 ): Promise<null | EncryptionOutput> {
@@ -91,6 +92,7 @@ export async function encryptData<Type extends EncryptionTypes>(
         }
         case EncryptionTypes.hpkeJs: {
             const { recipientPublicKey } = opts as PickFromConditionalType<Input, typeof opts.type>;
+            if (!hpkeJsSuite) return null;
             const sender = await hpkeJsSuite.createSenderContext({
                 recipientPublicKey: recipientPublicKey,
             });
@@ -148,9 +150,9 @@ export async function encryptData<Type extends EncryptionTypes>(
         default:
             return null;
     }
-}
+});
 
-export async function encryptMultipleTimes<Options extends readonly ({ type: EncryptionTypes } & Input)[]>(
+export const encryptMultipleTimes = $(async function <Options extends readonly ({ type: EncryptionTypes } & Input)[]>(
     data: Uint8Array,
     encryptionOptions: Options,
 ): Promise<{
@@ -168,19 +170,21 @@ export async function encryptMultipleTimes<Options extends readonly ({ type: Enc
         extraData.push(other);
     }
     return { encryptedData: encrypted, otherReturned: extraData as any };
-}
-
-export const SUBTLE_ENCRYPTION_ALGORITHM = 'AES-GCM';
-export const hpkeJsSuite = new CipherSuite({
-    kem: KemId.DhkemP256HkdfSha256,
-    kdf: KdfId.HkdfSha256,
-    aead: AeadId.Aes128Gcm,
 });
 
-const encoder = new TextEncoder();
-export function encodeText(message: string): Uint8Array {
+export const SUBTLE_ENCRYPTION_ALGORITHM = 'AES-GCM';
+export const hpkeJsSuite = noSerialize(
+    new CipherSuite({
+        kem: KemId.DhkemP256HkdfSha256,
+        kdf: KdfId.HkdfSha256,
+        aead: AeadId.Aes128Gcm,
+    }),
+);
+
+export const encodeText = $(function (message: string): Uint8Array {
+    const encoder = new TextEncoder();
     return encoder.encode(message);
-}
+});
 type ExtractArr<Arr extends readonly { type: EncryptionTypes }[]> = Arr extends readonly [{ type: infer First }, ...infer Rest]
     ? First extends EncryptionTypes
         ? Rest extends { type: EncryptionTypes }[]

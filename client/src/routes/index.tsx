@@ -1,14 +1,10 @@
-import { $, component$, useVisibleTask$ } from '@builder.io/qwik';
+import { component$, useVisibleTask$ } from '@builder.io/qwik';
 import type { DocumentHead } from '@builder.io/qwik-city';
-import { Kyber1024 } from 'crystals-kyber-js';
 import { mceliece } from 'mceliece';
 import { ntru } from 'ntru';
-import { useFirebaseContext } from '~/components/providers/firebase-provider';
 import { EncryptionTypes } from '~/enums/encryptionTypes';
-import { PickFromConditionalType } from '~/models/UtilityTypes';
-import { decodeText, decryptData, dencryptMultipleData } from '~/utils/encryption/decryptData';
-import { EncryptionOutput, encodeText, encryptData, encryptMultipleTimes, hpkeJsSuite } from '~/utils/encryption/encryptData';
-import { getFirebase } from '~/utils/firebaseLoginOptions';
+import { decodeText, dencryptMultipleData } from '~/utils/encryption/decryptData';
+import { encryptMultipleTimes } from '~/utils/encryption/encryptData';
 
 export default component$(() => {
     useVisibleTask$(async () => {
@@ -28,17 +24,16 @@ export default component$(() => {
         ] as const).then((result) => {
             if (!result) return;
             const { encryptedData, otherReturned } = result;
-            console.log('🚀 ~ file: index.tsx:30 ~ ]asconst).then ~ encryptedData:', encryptedData);
             dencryptMultipleData(encryptedData, [
-                {
-                    ...otherReturned[0],
-                    privateKey: ntruPvk,
-                },
+                otherReturned[2],
                 {
                     ...otherReturned[1],
                     privateKey: mceliecePvk,
                 },
-                // otherReturned[2],
+                {
+                    ...otherReturned[0],
+                    privateKey: ntruPvk,
+                },
             ] as const).then((output) => {
                 if (!output) return;
                 console.log(decodeText(output));

@@ -9,6 +9,7 @@ import { SUBTLE_ENCRYPTION_ALGORITHM, hpkeJsSuite } from './encryptData';
 import { ntru } from 'ntru';
 import { Kyber1024 } from 'crystals-kyber-js';
 import { mceliece } from 'mceliece';
+import { $ } from '@builder.io/qwik';
 
 type ExtraData =
     | MakeConditionalType<
@@ -24,7 +25,7 @@ type ExtraData =
           { privateKey: Uint8Array; cypherText: Uint8Array; iv: Uint8Array },
           EncryptionTypes.ntru | EncryptionTypes.crystalsKyber | EncryptionTypes.mceliece
       >;
-export async function decryptData(data: Uint8Array, opts: ExtraData): Promise<Uint8Array | null> {
+export const decryptData = $(async function (data: Uint8Array, opts: ExtraData): Promise<Uint8Array | null> {
     try {
         switch (opts.type) {
             case EncryptionTypes.sphincs: {
@@ -49,6 +50,7 @@ export async function decryptData(data: Uint8Array, opts: ExtraData): Promise<Ui
             }
             case EncryptionTypes.hpkeJs: {
                 const { privateKey, enc } = opts;
+                if (!hpkeJsSuite) return null;
                 const receiver = await hpkeJsSuite.createRecipientContext({
                     recipientKey: privateKey,
                     enc,
@@ -105,14 +107,14 @@ export async function decryptData(data: Uint8Array, opts: ExtraData): Promise<Ui
         console.error(`Error decrypting algorithm: ${EncryptionTypes[opts.type]}`, e);
         return null;
     }
-}
+});
 
-const decoder = new TextDecoder();
-export function decodeText(encoded: Uint8Array): string {
+export const decodeText = $(function (encoded: Uint8Array): string {
+    const decoder = new TextDecoder();
     return decoder.decode(encoded);
-}
+});
 
-export async function dencryptMultipleData(data: Uint8Array, decriptionOptions: ExtraData[]): Promise<Uint8Array | null> {
+export const dencryptMultipleData = $(async function (data: Uint8Array, decriptionOptions: ExtraData[]): Promise<Uint8Array | null> {
     if (decriptionOptions.length === 0) return null;
     let decrypted: Uint8Array | null = data;
     for (const option of decriptionOptions) {
@@ -120,4 +122,4 @@ export async function dencryptMultipleData(data: Uint8Array, decriptionOptions: 
         decrypted = await decryptData(decrypted, option);
     }
     return decrypted;
-}
+});
