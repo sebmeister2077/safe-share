@@ -152,12 +152,12 @@ export const encryptData = $(async function <Type extends EncryptionTypes>(
     }
 });
 
-export const encryptMultipleTimes = $(async function <Options extends readonly ({ type: EncryptionTypes } & Input)[]>(
+export const encryptMultipleTimes = async function <Options extends readonly ({ type: EncryptionTypes } & Input)[]>(
     data: Uint8Array,
     encryptionOptions: Options,
 ): Promise<{
     encryptedData: Uint8Array;
-    otherReturned: ExtractArr<Options>;
+    otherReturned: ExtractMultipleEncryptionOutput<Options>;
 } | null> {
     if (encryptionOptions.length === 0) return null;
     let encrypted = data;
@@ -170,7 +170,7 @@ export const encryptMultipleTimes = $(async function <Options extends readonly (
         extraData.push(other);
     }
     return { encryptedData: encrypted, otherReturned: extraData as any };
-});
+};
 
 export const SUBTLE_ENCRYPTION_ALGORITHM = 'AES-GCM';
 export const hpkeJsSuite = noSerialize(
@@ -185,10 +185,13 @@ export const encodeText = $(function (message: string): Uint8Array {
     const encoder = new TextEncoder();
     return encoder.encode(message);
 });
-type ExtractArr<Arr extends readonly { type: EncryptionTypes }[]> = Arr extends readonly [{ type: infer First }, ...infer Rest]
+type ExtractMultipleEncryptionOutput<Arr extends readonly { type: EncryptionTypes }[]> = Arr extends readonly [
+    { type: infer First },
+    ...infer Rest,
+]
     ? First extends EncryptionTypes
         ? Rest extends { type: EncryptionTypes }[]
-            ? readonly [PickFromConditionalType<EncryptionOutput, First>, ...ExtractArr<Rest>]
-            : readonly []
-        : readonly []
-    : readonly [];
+            ? readonly [PickFromConditionalType<EncryptionOutput, First>, ...ExtractMultipleEncryptionOutput<Rest>]
+            : readonly [1]
+        : readonly [2]
+    : readonly [3];
