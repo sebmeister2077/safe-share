@@ -189,6 +189,6 @@ type ExtractArr<Arr extends readonly { type: EncryptionTypes }[]> = Arr extends 
     ? First extends EncryptionTypes
         ? Rest extends { type: EncryptionTypes }[]
             ? readonly [PickFromConditionalType<EncryptionOutput, First>, ...ExtractArr<Rest>]
-            : readonly [1]
-        : readonly [2]
-    : readonly [3];
+            : readonly []
+        : readonly []
+    : readonly [];
