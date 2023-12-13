@@ -30,10 +30,19 @@ export class MyGateway implements OnModuleInit {
 
     // https://socket.io/docs/v4/rooms/
     @SubscribeMessage(SocketEventTypes.JoinRoom)
-    onJoinRoom(@MessageBody() roomId: string, @ConnectedSocket() client: Socket) {
+    onJoinRoom(@MessageBody('roomId') roomId: string, @MessageBody('code') code: string, @ConnectedSocket() client: Socket) {
+        const room = this.activeRooms.find((r) => r.id == roomId);
+        if (!room || !room.validCodes.has(code)) return;
+        room.validCodes.delete(code);
         client.join(roomId);
         client.to(roomId).emit(SocketEventTypes.UserConnected, client.id);
         console.log('join RoomId ', roomId);
+    }
+    @SubscribeMessage(SocketEventTypes.CreateRoomCode)
+    onCreateCode(@MessageBody('roomId') roomId: string, @MessageBody('code') code: string, @ConnectedSocket() client: Socket) {
+        const room = this.activeRooms.find((r) => r.id == roomId);
+        if (!room || room.validCodes.has(code) || room.senderId !== client.id) return;
+        room.validCodes.add(code);
     }
 
     @SubscribeMessage(SocketEventTypes.LeaveRoom)
@@ -54,7 +63,7 @@ export class MyGateway implements OnModuleInit {
             });
         }
         client.join(roomId);
-        this.activeRooms.push({ id: roomId, senderId: client.id, receiverIds: new Set() });
+        this.activeRooms.push({ id: roomId, senderId: client.id, receiverIds: new Set(), validCodes: new Set() });
     }
     @SubscribeMessage(SocketEventTypes.SendRoom)
     onSendRoom(@MessageBody('roomId') roomId: string, @MessageBody('data') data: Uint8Array, @ConnectedSocket() client: Socket) {

@@ -36,7 +36,7 @@ export default component$(() => {
                 },
             ] as const).then((output) => {
                 if (!output) return;
-                console.log(decodeText(output));
+                decodeText(output).then(console.log);
             });
         });
         // const {privateKey,publicKey } =await hpkeJsSuite.kem.generateKeyPair()

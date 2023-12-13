@@ -4,4 +4,5 @@ export enum SocketEventTypes {
     SendRoom = 'send-room',
     CreateRoom = 'create-room',
     UserConnected = 'user-connected',
+    CreateRoomCode = 'create-room-code',
 }

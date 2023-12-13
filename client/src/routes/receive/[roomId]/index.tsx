@@ -6,20 +6,21 @@ import { encryptData } from '~/utils/encryption/encryptData';
 export default component$(() => {
     const loc = useLocation();
     const socketStore = useStore<{ socket: NoSerialize<Socket> | null; userResponse: string }>({ socket: null, userResponse: 'None' });
-    const inputSignal = useSignal<string>('null');
+    const inputSignal = useSignal<string>('hi');
 
     useVisibleTask$(({ track }) => {
         track(() => loc.params.roomId);
-        const socket = io(import.meta.env.PUBLIC_API_URL);
-        socketStore.socket = noSerialize(socket);
-        socket.emit('join-room', loc.params.roomId);
-        socket.on('send-room', (val) => {
-            console.log('🚀 ~ file: index.tsx:16 ~ socket.on ~ val:', val);
-            socketStore.userResponse = val;
-        });
-        socket.on('user-connected', function (otherId) {
-            console.log(`another user connected  otherId:${otherId}  myId:${socket.id}`);
-        });
+        // const socket = io(import.meta.env.PUBLIC_API_URL);
+        console.log(loc);
+        // socketStore.socket = noSerialize(socket);
+        // socket.emit('join-room', loc.params.roomId);
+        // socket.on('send-room', (val) => {
+        //     console.log('🚀 ~ file: index.tsx:16 ~ socket.on ~ val:', val);
+        //     socketStore.userResponse = val;
+        // });
+        // socket.on('user-connected', function (otherId) {
+        //     console.log(`another user connected  otherId:${otherId}  myId:${socket.id}`);
+        // });
     });
 
     const sendMessage = $(() => {

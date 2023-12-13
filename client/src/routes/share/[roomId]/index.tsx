@@ -17,6 +17,7 @@ import styles from './styles.css?inline';
 import { SocketEventTypes } from '~/enums/SocketEventTypes';
 import { encryptData } from '~/utils/encryption/encryptData';
 import { decryptData } from '~/utils/encryption/decryptData';
+import { nanoid } from 'nanoid';
 
 const encryptions = Object.values(EncryptionTypes).filter(Number.isInteger) as EncryptionTypes[];
 export default component$(() => {
@@ -24,9 +25,10 @@ export default component$(() => {
     const loc = useLocation();
     const socketStore = useStore<{ socket: NoSerialize<Socket> | null; userResponse: string }>({ socket: null, userResponse: 'None' });
     const inputSignal = useSignal<string>('hello');
+    const { roomId } = loc.params;
 
     useVisibleTask$(({ track, cleanup }) => {
-        track(() => loc.params.roomId);
+        track(() => roomId);
         cleanup(() => {
             socket.emit(SocketEventTypes.LeaveRoom);
         });
@@ -58,7 +60,7 @@ export default component$(() => {
     });
     const sendMessage = $((event: QwikSubmitEvent<HTMLFormElement>, form: HTMLFormElement) => {
         socketStore.socket?.emit(SocketEventTypes.SendRoom, {
-            roomId: loc.params.roomId,
+            roomId,
             data: inputSignal.value,
         });
         form.reset();
@@ -66,11 +68,14 @@ export default component$(() => {
 
     return (
         <form preventdefault:submit class="flex flex-col gap-6 p-8 text-white" onSubmit$={sendMessage}>
-            This is roomid {loc.params.roomId}
+            This is roomid {roomId}
             url:{' '}
             <button
                 onClick$={() => {
-                    navigator.clipboard.writeText(loc.url.href.replace('share', 'receive')).then(() => {
+                    const code = nanoid(12);
+                    const url = loc.url.href.replace('share', 'receive') + `?code=${code}`;
+                    socketStore.socket?.emit(SocketEventTypes.CreateRoomCode, { roomId, code });
+                    navigator.clipboard.writeText(url).then(() => {
                         toastr.success('Copied to clipboard');
                     });
                 }}
