@@ -3,4 +3,5 @@ export type Room = {
     senderId: string;
     receiverIds: Set<string>;
     validCodes: Set<string>;
+    codeCleanupTime: number;
 };

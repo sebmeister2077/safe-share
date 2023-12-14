@@ -2,6 +2,7 @@ import { HttpException, HttpStatus, OnModuleInit, Res } from '@nestjs/common';
 import { MessageBody, SubscribeMessage, WebSocketGateway, ConnectedSocket, WebSocketServer } from '@nestjs/websockets';
 import { response } from 'express';
 import { Socket, Server } from 'socket.io';
+import { MINUTE_MS } from 'src/constants/time';
 import { SocketEventTypes } from 'src/enums/SocketEventTypes';
 import { Room } from 'src/models/Room';
 
@@ -43,6 +44,11 @@ export class MyGateway implements OnModuleInit {
         const room = this.activeRooms.find((r) => r.id == roomId);
         if (!room || room.validCodes.has(code) || room.senderId !== client.id) return;
         room.validCodes.add(code);
+        if (room.codeCleanupTime) {
+            setTimeout(() => {
+                room.validCodes.delete(code);
+            }, room.codeCleanupTime);
+        }
     }
 
     @SubscribeMessage(SocketEventTypes.LeaveRoom)
@@ -63,7 +69,13 @@ export class MyGateway implements OnModuleInit {
             });
         }
         client.join(roomId);
-        this.activeRooms.push({ id: roomId, senderId: client.id, receiverIds: new Set(), validCodes: new Set() });
+        this.activeRooms.push({
+            id: roomId,
+            senderId: client.id,
+            receiverIds: new Set(),
+            validCodes: new Set(),
+            codeCleanupTime: MINUTE_MS * 5,
+        });
     }
     @SubscribeMessage(SocketEventTypes.SendRoom)
     onSendRoom(@MessageBody('roomId') roomId: string, @MessageBody('data') data: Uint8Array, @ConnectedSocket() client: Socket) {

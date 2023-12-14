@@ -24,7 +24,6 @@ export default component$(() => {
     useStylesScoped$(styles);
     const loc = useLocation();
     const socketStore = useStore<{ socket: NoSerialize<Socket> | null; userResponse: string }>({ socket: null, userResponse: 'None' });
-    const inputSignal = useSignal<string>('hello');
     const { roomId } = loc.params;
 
     useVisibleTask$(({ track, cleanup }) => {
@@ -58,18 +57,10 @@ export default component$(() => {
         //     });
         // });
     });
-    const sendMessage = $((event: QwikSubmitEvent<HTMLFormElement>, form: HTMLFormElement) => {
-        socketStore.socket?.emit(SocketEventTypes.SendRoom, {
-            roomId,
-            data: inputSignal.value,
-        });
-        form.reset();
-    });
 
     return (
-        <form preventdefault:submit class="flex flex-col gap-6 p-8 text-white" onSubmit$={sendMessage}>
-            This is roomid {roomId}
-            url:{' '}
+        <form preventdefault:submit class="flex flex-col gap-6 p-8 text-white" onSubmit$={() => {}}>
+            This is roomid {roomId} url:{' '}
             <button
                 onClick$={() => {
                     const code = nanoid(12);
@@ -82,20 +73,7 @@ export default component$(() => {
             >
                 Copy room to clipboard
             </button>
-            <input type="text" bind:value={inputSignal} class="text-black" />
-            <button type="submit">Send message to room using encryptions</button>
-            <h3>Response from other user: {socketStore.userResponse}</h3>
-            <div class="form">
-                {encryptions.map((type) => {
-                    const name = EncryptionTypes[type].toString();
-                    return (
-                        <div key={type} class="input">
-                            <input type="checkbox" name={name} id={name} />
-                            <label for={name}>{getTextForEncriptionType(type)}</label>
-                        </div>
-                    );
-                })}
-            </div>
+            
         </form>
     );
 });
