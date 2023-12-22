@@ -20,8 +20,6 @@ export class MyGateway implements OnModuleInit {
     onModuleInit() {
         this.server.on('connection', (socket) => {
             const currentId = socket.id;
-            console.log(currentId);
-            console.log('Connected asdasdsd');
             socket.on('disconnect', (reason) => {
                 const roomsToBeClosed = this.removeCurrentUserRooms(currentId);
                 socket.to(roomsToBeClosed.map((room) => room.id)).emit(SocketEventTypes.LeaveRoom);
@@ -32,8 +30,8 @@ export class MyGateway implements OnModuleInit {
     // https://socket.io/docs/v4/rooms/
     @SubscribeMessage(SocketEventTypes.JoinRoom)
     onJoinRoom(@MessageBody('roomId') roomId: string, @MessageBody('code') code: string, @ConnectedSocket() client: Socket) {
-        const room = this.activeRooms.find((r) => r.id == roomId);
-        if (!room || !room.validCodes.has(code)) return;
+        const room = this.getRoomById(roomId);
+        if (!room || !room.validCodes.has(code)) throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
         room.validCodes.delete(code);
         client.join(roomId);
         client.to(roomId).emit(SocketEventTypes.UserConnected, client.id);
@@ -41,12 +39,12 @@ export class MyGateway implements OnModuleInit {
     }
     @SubscribeMessage(SocketEventTypes.CreateRoomCode)
     onCreateCode(@MessageBody('roomId') roomId: string, @MessageBody('code') code: string, @ConnectedSocket() client: Socket) {
-        const room = this.activeRooms.find((r) => r.id == roomId);
+        const room = this.getRoomById(roomId);
         if (!room || room.validCodes.has(code) || room.senderId !== client.id) return;
         room.validCodes.add(code);
         if (room.codeCleanupTime) {
             setTimeout(() => {
-                room.validCodes.delete(code);
+                this.getRoomById(roomId)?.validCodes.delete(code);
             }, room.codeCleanupTime);
         }
     }
@@ -106,5 +104,9 @@ export class MyGateway implements OnModuleInit {
             }
         });
         return roomsToBeLeavingFrom;
+    }
+
+    private getRoomById(roomId: string) {
+        return this.activeRooms.find((r) => r.id === roomId);
     }
 }
