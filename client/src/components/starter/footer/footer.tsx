@@ -7,8 +7,8 @@ export default component$(() => {
     const serverTime = useServerTimeLoader();
 
     return (
-        <footer class="sticky top-full">
-            <div class="container">
+        <footer class={styles.footer}>
+            <div class={styles.container}>
                 <a href="https://www.builder.io/" target="_blank" class={styles.anchor}>
                     <span>Made with ♡ by Builder.io</span>
                     <span class={styles.spacer}>|</span>

@@ -1,0 +1,11 @@
+.button {
+    background-color: #38bdf8;
+    padding: 6px 12px;
+    border-radius: 8px;
+    will-change: background-color;
+    transition: background-color 0.3s;
+}
+
+.button:hover {
+    background-color: #0ea5e9;
+}

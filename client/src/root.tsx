@@ -22,7 +22,7 @@ export default component$(() => {
                     <RouterHead />
                     <ServiceWorkerRegister />
                 </head>
-                <body lang="en" class="bg-gray-800 text-gray-50">
+                <body lang="en">
                     <RouterOutlet />
                 </body>
             </FirebaseProvider>

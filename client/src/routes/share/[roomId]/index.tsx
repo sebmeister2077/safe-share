@@ -18,6 +18,7 @@ import { SocketEventTypes } from '~/enums/SocketEventTypes';
 import { encryptData } from '~/utils/encryption/encryptData';
 import { decryptData } from '~/utils/encryption/decryptData';
 import { nanoid } from 'nanoid';
+import RadioInput from '~/components/inputs/RadioInput';
 
 const encryptions = Object.values(EncryptionTypes).filter(Number.isInteger) as EncryptionTypes[];
 export default component$(() => {
@@ -73,7 +74,6 @@ export default component$(() => {
             >
                 Copy room to clipboard
             </button>
-            
         </form>
     );
 });
