@@ -20,12 +20,14 @@ import { decryptData } from '~/utils/encryption/decryptData';
 import { nanoid } from 'nanoid';
 import RadioInput from '~/components/inputs/RadioInput';
 import { CreateRoomDto } from '~/models/Room';
+import TextInput from '~/components/inputs/TextInput';
+import Button from '~/components/button';
 
 const encryptions = Object.values(EncryptionTypes).filter(Number.isInteger) as EncryptionTypes[];
 export default component$(() => {
     useStylesScoped$(styles);
     const loc = useLocation();
-    const socketStore = useStore<{ socket: NoSerialize<Socket> | null; userResponse: string }>({ socket: null, userResponse: 'None' });
+    const socketStore = useStore<{ socket: NoSerialize<Socket> | null }>({ socket: null });
     const { roomId } = loc.params;
 
     useVisibleTask$(({ track, cleanup }) => {
@@ -38,9 +40,6 @@ export default component$(() => {
         socket.emit(SocketEventTypes.JoinRoom, loc.params.roomId);
         socketStore.socket = noSerialize(socket);
 
-        socket.on(SocketEventTypes.SendRoom, (val) => {
-            socketStore.userResponse = val;
-        });
         socket.on(SocketEventTypes.UserConnected, function (otherId) {
             console.log(`another user connected  otherId:${otherId}  myId:${socket.id}`);
         });
@@ -60,23 +59,32 @@ export default component$(() => {
         // });
     });
 
-    return (
-        <form preventdefault:submit class="flex flex-col gap-6 p-8 text-white" onSubmit$={() => {}}>
-            This is roomid {roomId} url:{' '}
-            <button
-                onClick$={() => {
-                    const code = nanoid(12);
-                    const url = loc.url.href.replace('share', 'receive') + `?code=${code}`;
-                    const body: CreateRoomDto = { roomId, useOneTimeCodes: false };
+    const handleSendContentsSubmit$ = $(({ target }: QwikSubmitEvent) => {
+        if (!(target instanceof HTMLFormElement) || !socketStore.socket) return;
+        const textContent = new FormData(target).get('text');
+        if (!textContent) return;
 
-                    socketStore.socket?.emit(SocketEventTypes.CreateRoomCode, body);
-                    navigator.clipboard.writeText(url).then(() => {
-                        toastr.success('Copied to clipboard');
-                    });
-                }}
-            >
-                Copy room to clipboard
-            </button>
+        // encrypt text using selected options
+
+        socketStore.socket.emitWithAck(SocketEventTypes.SendRoom);
+    });
+
+    const handleCopyRoomClick$ = $(() => {
+        const code = nanoid();
+        const url = loc.url.href.replace('share', 'receive') + `?code=${code}`;
+        const body: CreateRoomDto = { roomId, useOneTimeCodes: false };
+
+        socketStore.socket?.emit(SocketEventTypes.CreateRoomCode, body);
+        navigator.clipboard.writeText(url).then(() => {
+            toastr.success('Copied to clipboard');
+        });
+    });
+
+    return (
+        <form preventdefault:submit class="flex flex-col gap-6 p-8 text-white" onSubmit$={handleSendContentsSubmit$}>
+            <TextInput name="text" label="Write your secret text" />
+            <Button type="submit">Send Contents</Button>
+            <Button onClick$={handleCopyRoomClick$}>Copy room to clipboard</Button>
         </form>
     );
 });

@@ -1,9 +1,14 @@
 .button {
     background-color: #38bdf8;
-    padding: 6px 12px;
-    border-radius: 8px;
+    padding: 12px 24px;
+    width: max-content;
+    border-radius: 2000px;
     will-change: background-color;
     transition: background-color 0.3s;
+    -webkit-border-radius: 2000px;
+    -moz-border-radius: 2000px;
+    -ms-border-radius: 2000px;
+    -o-border-radius: 2000px;
 }
 
 .button:hover {

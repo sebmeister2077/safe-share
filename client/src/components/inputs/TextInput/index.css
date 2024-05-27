@@ -1,0 +1,9 @@
+label {
+    display: inline-flex;
+    gap: 10px;
+}
+
+input {
+    color: black;
+    padding-inline: 8px;
+}
