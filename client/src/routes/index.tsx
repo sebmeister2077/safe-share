@@ -47,7 +47,7 @@ export default component$(() => {
         // decryptData(encryptedData,{enc:hpkeJsSuite.kem.});
     });
 
-    return <>Home page</>;
+    return <div></div>;
 });
 
 export const head: DocumentHead = {

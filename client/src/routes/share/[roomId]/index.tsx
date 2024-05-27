@@ -19,6 +19,7 @@ import { encryptData } from '~/utils/encryption/encryptData';
 import { decryptData } from '~/utils/encryption/decryptData';
 import { nanoid } from 'nanoid';
 import RadioInput from '~/components/inputs/RadioInput';
+import { CreateRoomDto } from '~/models/Room';
 
 const encryptions = Object.values(EncryptionTypes).filter(Number.isInteger) as EncryptionTypes[];
 export default component$(() => {
@@ -66,7 +67,9 @@ export default component$(() => {
                 onClick$={() => {
                     const code = nanoid(12);
                     const url = loc.url.href.replace('share', 'receive') + `?code=${code}`;
-                    socketStore.socket?.emit(SocketEventTypes.CreateRoomCode, { roomId, code });
+                    const body: CreateRoomDto = { roomId, useOneTimeCodes: false };
+
+                    socketStore.socket?.emit(SocketEventTypes.CreateRoomCode, body);
                     navigator.clipboard.writeText(url).then(() => {
                         toastr.success('Copied to clipboard');
                     });

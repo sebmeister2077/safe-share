@@ -5,7 +5,6 @@ import { Socket, Server } from 'socket.io';
 import { MINUTE_MS } from 'src/constants/time';
 import { SocketEventTypes } from 'src/enums/SocketEventTypes';
 import { Room } from 'src/models/Room';
-
 @WebSocketGateway({
     cors: {
         allowedHeaders: ['Access-Control-Allow-Origin'],
@@ -58,7 +57,7 @@ export class MyGateway implements OnModuleInit {
     }
 
     @SubscribeMessage(SocketEventTypes.CreateRoom)
-    onCreateRoom(@MessageBody() roomId: string, @ConnectedSocket() client: Socket) {
+    onCreateRoom(@MessageBody("roomId") roomId: string, @MessageBody("useOneTimeCodes") useOneTimeCodes: boolean, @ConnectedSocket() client: Socket) {
         const currentUserRoom = this.getCurrentUserRoom(client);
         if (currentUserRoom) {
             const deletedRooms = this.removeCurrentUserRooms(client.id);
@@ -73,10 +72,11 @@ export class MyGateway implements OnModuleInit {
             receiverIds: new Set(),
             validCodes: new Set(),
             codeCleanupTime: MINUTE_MS * 5,
+            useOneTimeCodes
         });
     }
     @SubscribeMessage(SocketEventTypes.SendRoom)
-    onSendRoom(@MessageBody('roomId') roomId: string, @MessageBody('data') data: Uint8Array, @ConnectedSocket() client: Socket) {
+    onSendRoom(@MessageBody('roomId',) roomId: string, @MessageBody('data') data: Uint8Array, @ConnectedSocket() client: Socket) {
         const canUserSendMessage = Boolean(this.getCurrentUserRoom(client));
         if (!canUserSendMessage) {
             throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);

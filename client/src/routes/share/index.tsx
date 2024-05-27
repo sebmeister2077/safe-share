@@ -3,16 +3,16 @@ import { type DocumentHead, Link, useLocation, useNavigate } from '@builder.io/q
 import { nanoid } from 'nanoid';
 import Button from '~/components/button';
 
-export default component$(() => {
-    const loc = useLocation();
-    const nav = useNavigate();
-    return (
-        <div>
-            <Button onClick$={() => nav(loc.url + '/' + nanoid())}>Create Room</Button>
-        </div>
-    );
-});
+// export default component$(() => {
+//     const loc = useLocation();
+//     const nav = useNavigate();
+//     return (
+//         <div>
+//             <Button onClick$={() => nav(loc.url + '/' + nanoid())}>Create Room</Button>
+//         </div>
+//     );
+// });
 
-export const head: DocumentHead = {
-    title: 'Share files and text',
-};
+// export const head: DocumentHead = {
+//     title: 'Share files and text',
+// };
