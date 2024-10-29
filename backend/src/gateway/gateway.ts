@@ -2,7 +2,7 @@ import { HttpException, HttpStatus, OnModuleInit, Res } from '@nestjs/common';
 import { MessageBody, SubscribeMessage, WebSocketGateway, ConnectedSocket, WebSocketServer } from '@nestjs/websockets';
 import { response } from 'express';
 import { Socket, Server } from 'socket.io';
-import { MINUTE_MS } from 'src/constants/time';
+import { MINUTE_MS, SECOND_MS } from 'src/constants/time';
 import { SocketEventTypes } from 'src/enums/SocketEventTypes';
 import { Room } from 'src/models/Room';
 @WebSocketGateway({
@@ -76,13 +76,25 @@ export class MyGateway implements OnModuleInit {
         });
     }
     @SubscribeMessage(SocketEventTypes.SendRoom)
-    onSendRoom(@MessageBody('roomId',) roomId: string, @MessageBody('data') data: Uint8Array, @ConnectedSocket() client: Socket) {
+    onSendRoom(@MessageBody('roomId') roomId: string, @MessageBody('data') data: Uint8Array, @ConnectedSocket() client: Socket) {
         const canUserSendMessage = Boolean(this.getCurrentUserRoom(client));
         if (!canUserSendMessage) {
             throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
         }
         client.to(roomId).emit(SocketEventTypes.SendRoom, data);
         console.log('send room: ', data);
+    }
+
+    @SubscribeMessage(SocketEventTypes.RequestPublicRequestKey)
+    async onRequestPublicRequestKey(@MessageBody('roomId') roomId: string, @ConnectedSocket() client: Socket) {
+        const canUserSendMessage = Boolean(this.getCurrentUserRoom(client));
+        if (!canUserSendMessage) {
+            throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
+        }
+        client.to(roomId).timeout(5 * SECOND_MS).emit(SocketEventTypes.RequestPublicRequestKey, (err, responses) => {
+            console.log("responses:", responses)
+            return responses;
+        });
     }
 
     private getCurrentUserRoom(client: Socket): Room | null {

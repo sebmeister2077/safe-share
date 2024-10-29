@@ -23,10 +23,12 @@ import { CreateRoomDto } from '~/models/Room';
 import TextInput from '~/components/inputs/TextInput';
 import Button from '~/components/button';
 import SelectInput, { SelectValue } from '~/components/inputs/SelectInput';
-import { encryptionDurationsList } from '~/enums/encryptionLevel';
+import { EncryptionDuration, encryptionDurationsList } from '~/enums/encryptionDuration';
 import TextAreaInput from '~/components/inputs/TextAreaInput';
 import { Kyber1024 } from 'crystals-kyber-js';
 import { PickFromConditionalType } from '~/models/UtilityTypes';
+import { handlePrepareEncryption } from '~/utils/encryption/handlePrepareEncription';
+import { MINUTE_MS } from '~/constants/time';
 
 const encryptions = Object.values(EncryptionTypes).filter(Number.isInteger) as EncryptionTypes[];
 export default component$(() => {
@@ -73,12 +75,16 @@ export default component$(() => {
 
     const handleSendContentsSubmit$ = $(({ target }: QwikSubmitEvent) => {
         if (!(target instanceof HTMLFormElement) || !socketStore.socket) return;
-        const textContent = new FormData(target).get('text');
-        if (!textContent) return;
+        const formData = new FormData(target);
+        const textContent = formData.get('text');
+        const encryptionDuration = formData.get('encryptionDuration') as EncryptionDuration | null;
+        if (!textContent || !encryptionDuration) return;
+
+        handlePrepareEncryption(AbortSignal.timeout(1 * MINUTE_MS), encryptionDuration, socketStore.socket);
 
         // encrypt text using selected options
 
-        socketStore.socket.emitWithAck(SocketEventTypes.SendRoom);
+        //socketStore.socket.emitWithAck(SocketEventTypes.SendRoom);
     });
 
     const handleCopyRoomClick$ = $(() => {

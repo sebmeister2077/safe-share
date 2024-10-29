@@ -5,4 +5,5 @@ export enum SocketEventTypes {
     CreateRoom = 'create-room',
     UserConnected = 'user-connected',
     CreateRoomCode = 'create-room-code',
+    RequestPublicRequestKey = 'request-public-request-key'
 }

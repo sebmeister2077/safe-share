@@ -2,10 +2,10 @@ import { SelectValue } from "~/components/inputs/SelectInput";
 import { EncryptionTypes } from "./encryptionTypes";
 
 export enum EncryptionDuration {
-    Fast,
-    Medium,
-    High,
-    UltraHigh
+    Fast = 1,
+    Medium = 2,
+    High = 3,
+    UltraHigh = 4
 }
 
 export const encryptionDurationsList: SelectValue<EncryptionDuration>[] = [

@@ -26,6 +26,7 @@ export default component$(<Id extends string | number = string>({ name, label = 
                 {values.map((val) => (
                     <option
                         key={val.id}
+                        value={val.id}
                         // selected={val.id == selectedValue.value}
                     >
                         {val.name}

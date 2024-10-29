@@ -6,6 +6,7 @@ import { encryptData } from '~/utils/encryption/encryptData';
 import toastr from 'toastr';
 import Button from '~/components/button';
 import { SocketEventTypes } from '~/enums/SocketEventTypes';
+import { EncryptionTypes } from '~/enums/encryptionTypes';
 
 export default component$(() => {
     const loc = useLocation();
@@ -14,19 +15,21 @@ export default component$(() => {
     const nav = useNavigate();
 
     useVisibleTask$(({ track }) => {
-        track(() => loc.params.roomId);
-        console.log('helloo');
-        const code = loc.url.searchParams.get('code');
-        if (!code) {
-            toastr.error('Missing security code');
-            return;
-        }
-        console.log(code);
+        // track(() => loc.params.roomId);
+        // console.log('helloo');
+        // const code = loc.url.searchParams.get('code');
+        // if (!code) {
+        //     toastr.error('Missing security code');
+        //     return;
+        // }
+        // console.log(code);
 
         const socket = io(import.meta.env.PUBLIC_API_URL);
         socketStore.socket = noSerialize(socket);
         console.log(loc);
-        socket.emit('join-room', loc.params.roomId, code);
+        // socket.emit('join-room', loc.params.roomId, code);
+
+        socket.once(SocketEventTypes.RequestPublicRequestKey, ({ encryptionTypes }: Record<'encryptionTypes', EncryptionTypes[]>) => {});
         // socket.on('send-room', (val) => {
         //     console.log('🚀 ~ file: index.tsx:16 ~ socket.on ~ val:', val);
         //     socketStore.userResponse = val;
