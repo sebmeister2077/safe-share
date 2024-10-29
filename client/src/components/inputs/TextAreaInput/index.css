@@ -1,0 +1,14 @@
+textarea {
+    padding-inline: 8px;
+    background-color: #1f2937;
+    outline-width: 1px;
+    outline-style: auto;
+    outline-color: -webkit-focus-ring-color;
+    resize: none;
+    min-width: min(500px, 70%, 95vw);
+}
+
+label {
+    display: inline-flex;
+    gap: 14px;
+}

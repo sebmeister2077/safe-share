@@ -1,9 +1,12 @@
 label {
     display: inline-flex;
-    gap: 10px;
+    gap: 14px;
 }
 
 input {
-    color: black;
     padding-inline: 8px;
+    background-color: #1f2937;
+    outline-width: 1px;
+    outline-style: auto;
+    outline-color: -webkit-focus-ring-color;
 }

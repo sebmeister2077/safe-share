@@ -22,6 +22,9 @@ import RadioInput from '~/components/inputs/RadioInput';
 import { CreateRoomDto } from '~/models/Room';
 import TextInput from '~/components/inputs/TextInput';
 import Button from '~/components/button';
+import SelectInput, { SelectValue } from '~/components/inputs/SelectInput';
+import { encryptionLevelsList } from '~/enums/encryptionLevel';
+import TextAreaInput from '~/components/inputs/TextAreaInput';
 
 const encryptions = Object.values(EncryptionTypes).filter(Number.isInteger) as EncryptionTypes[];
 export default component$(() => {
@@ -35,7 +38,7 @@ export default component$(() => {
         cleanup(() => {
             socket.emit(SocketEventTypes.LeaveRoom);
         });
-        const apiURL = import.meta.env.PUBLIC_API_URL;
+        const apiURL: string = import.meta.env.PUBLIC_API_URL;
         const socket = io(apiURL);
         socket.emit(SocketEventTypes.JoinRoom, loc.params.roomId);
         socketStore.socket = noSerialize(socket);
@@ -82,7 +85,8 @@ export default component$(() => {
 
     return (
         <form preventdefault:submit class="flex flex-col gap-6 p-8 text-white" onSubmit$={handleSendContentsSubmit$}>
-            <TextInput name="text" label="Write your secret text" />
+            <TextAreaInput name="text" label="Write your secret text here" />
+            <SelectInput name="encryptionLevel" label="Encryption Level" values={encryptionLevelsList} />
             <Button type="submit">Send Contents</Button>
             <Button onClick$={handleCopyRoomClick$}>Copy room to clipboard</Button>
         </form>

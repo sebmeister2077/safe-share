@@ -1,9 +1,9 @@
-import { component$, useId, useStyles$ } from '@builder.io/qwik';
+import { component$, useId, useStyles$, useStylesScoped$ } from '@builder.io/qwik';
 import styles from './index.css?inline';
 
 type Props = { name: string; label: string };
 export default component$<Props>(({ name, label }) => {
-    useStyles$(styles);
+    useStylesScoped$(styles);
 
     const inputId = useId();
 
