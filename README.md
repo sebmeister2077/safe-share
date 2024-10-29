@@ -44,6 +44,8 @@ https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/encrypt
 ## Found Algorithms
 ```ts
 //symmetric keys
+// key gen 20ms
+//message encrypt&decryption 500ms
 //no custom message
 import { Kyber512 } from 'crystals-kyber-js';
 //This is slow ~ 4-19 seconds to generate keypairs

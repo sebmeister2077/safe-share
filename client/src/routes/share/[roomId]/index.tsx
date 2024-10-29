@@ -23,8 +23,10 @@ import { CreateRoomDto } from '~/models/Room';
 import TextInput from '~/components/inputs/TextInput';
 import Button from '~/components/button';
 import SelectInput, { SelectValue } from '~/components/inputs/SelectInput';
-import { encryptionLevelsList } from '~/enums/encryptionLevel';
+import { encryptionDurationsList } from '~/enums/encryptionLevel';
 import TextAreaInput from '~/components/inputs/TextAreaInput';
+import { Kyber1024 } from 'crystals-kyber-js';
+import { PickFromConditionalType } from '~/models/UtilityTypes';
 
 const encryptions = Object.values(EncryptionTypes).filter(Number.isInteger) as EncryptionTypes[];
 export default component$(() => {
@@ -47,17 +49,24 @@ export default component$(() => {
             console.log(`another user connected  otherId:${otherId}  myId:${socket.id}`);
         });
 
-        // console.log('testing encryption...');
-        // const message = 'Hello';
-        // const bytes = new TextEncoder().encode(message);
+        console.log('testing encryption...');
+        const message = 'Hello';
+        const bytes = new TextEncoder().encode(message);
 
-        // encryptData(bytes, EncryptionTypes.sphincs).then((opts) => {
-        //     if (!opts) return;
-        //     const { encryptedData, publicKey } = opts;
+        // const recipient = new Kyber1024();
+        // console.time('generate keys');
+        // recipient.generateKeyPair().then(([recipientPublicKey, privateKey]) => {
+        //     console.timeLog('generate keys');
+        //     console.time('decrypted message');
+        //     encryptData(bytes, { type: EncryptionTypes.crystalsKyber, recipientPublicKey }).then((opts) => {
+        //         if (!opts) return;
+        //         const { encryptedData, cypherText, iv } = opts as PickFromConditionalType<typeof opts, EncryptionTypes.crystalsKyber>;
 
-        //     decryptData(encryptedData, { publicKey, type: EncryptionTypes.sphincs }).then((res) => {
-        //         if (!res) return;
-        //         console.log('Decrypted: ', new TextDecoder().decode(res));
+        //         decryptData(encryptedData, { type: EncryptionTypes.crystalsKyber, iv, cypherText, privateKey }).then((res) => {
+        //             if (!res) return;
+        //             console.timeLog('decrypted message');
+        //             console.log('Decrypted: ', new TextDecoder().decode(res));
+        //         });
         //     });
         // });
     });
@@ -86,7 +95,7 @@ export default component$(() => {
     return (
         <form preventdefault:submit class="flex flex-col gap-6 p-8 text-white" onSubmit$={handleSendContentsSubmit$}>
             <TextAreaInput name="text" label="Write your secret text here" />
-            <SelectInput name="encryptionLevel" label="Encryption Level" values={encryptionLevelsList} />
+            <SelectInput name="encryptionDuration" label="Encryption Duration" values={encryptionDurationsList} />
             <Button type="submit">Send Contents</Button>
             <Button onClick$={handleCopyRoomClick$}>Copy room to clipboard</Button>
         </form>

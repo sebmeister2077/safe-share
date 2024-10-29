@@ -1,27 +1,44 @@
 import { SelectValue } from "~/components/inputs/SelectInput";
+import { EncryptionTypes } from "./encryptionTypes";
 
-export enum EncryptionLevels {
-    Low,
+export enum EncryptionDuration {
+    Fast,
     Medium,
     High,
     UltraHigh
 }
 
-export const encryptionLevelsList: SelectValue<EncryptionLevels>[] = [
+export const encryptionDurationsList: SelectValue<EncryptionDuration>[] = [
     {
-        id: EncryptionLevels.Low,
-        name: "Low"
+        id: EncryptionDuration.Fast,
+        name: "Fast"
     },
     {
-        id: EncryptionLevels.Medium,
+        id: EncryptionDuration.Medium,
         name: "Medium",
     },
     {
-        id: EncryptionLevels.High,
+        id: EncryptionDuration.High,
         name: "High"
     },
     {
-        id: EncryptionLevels.UltraHigh,
+        id: EncryptionDuration.UltraHigh,
         name: "Ultra High"
     }
 ]
+
+export const encryptionMappings: Record<EncryptionDuration, EncryptionTypes[]> = {
+    // < 500 ms
+    [EncryptionDuration.Fast]: [
+        EncryptionTypes.superdilithium,
+        EncryptionTypes.hpkeJs,
+        EncryptionTypes.falcon,
+        EncryptionTypes.ntru,
+        EncryptionTypes.crystalsKyber
+    ],
+    // < 5s
+    [EncryptionDuration.Medium]: [EncryptionTypes.dilithiumCrystals],
+    [EncryptionDuration.High]: [EncryptionTypes.mceliece],
+    // > 20s
+    [EncryptionDuration.UltraHigh]: [EncryptionTypes.sphincs, EncryptionTypes.supersphincs]
+}

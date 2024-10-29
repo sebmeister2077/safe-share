@@ -14,51 +14,51 @@ import { $, noSerialize } from '@builder.io/qwik';
 export type EncryptionOutput = {
     encryptedData: Uint8Array;
 } & (
-    | MakeConditionalType<
-          {
-              publicKey: Uint8Array;
-          },
-          | EncryptionTypes.sphincs
-          | EncryptionTypes.supersphincs
-          | EncryptionTypes.superdilithium
-          | EncryptionTypes.falcon
-          | EncryptionTypes.dilithiumCrystals
-      >
-    | MakeConditionalType<
-          {
-              enc: ArrayBuffer;
-          },
-          EncryptionTypes.hpkeJs
-      >
-    | MakeConditionalType<
-          {
-              cypherText: Uint8Array;
-              iv: Uint8Array;
-          },
-          EncryptionTypes.ntru | EncryptionTypes.crystalsKyber | EncryptionTypes.mceliece
-      >
-);
+        | MakeConditionalType<
+            {
+                publicKey: Uint8Array;
+            },
+            | EncryptionTypes.sphincs
+            | EncryptionTypes.supersphincs
+            | EncryptionTypes.superdilithium
+            | EncryptionTypes.falcon
+            | EncryptionTypes.dilithiumCrystals
+        >
+        | MakeConditionalType<
+            {
+                enc: ArrayBuffer;
+            },
+            EncryptionTypes.hpkeJs
+        >
+        | MakeConditionalType<
+            {
+                cypherText: Uint8Array;
+                iv: Uint8Array;
+            },
+            EncryptionTypes.ntru | EncryptionTypes.crystalsKyber | EncryptionTypes.mceliece
+        >
+    );
 type Input =
     | MakeConditionalType<
-          {},
-          | EncryptionTypes.sphincs
-          | EncryptionTypes.supersphincs
-          | EncryptionTypes.superdilithium
-          | EncryptionTypes.falcon
-          | EncryptionTypes.dilithiumCrystals
-      >
+        {},
+        | EncryptionTypes.sphincs
+        | EncryptionTypes.supersphincs
+        | EncryptionTypes.superdilithium
+        | EncryptionTypes.falcon
+        | EncryptionTypes.dilithiumCrystals
+    >
     | MakeConditionalType<
-          {
-              recipientPublicKey: CryptoKey;
-          },
-          EncryptionTypes.hpkeJs
-      >
+        {
+            recipientPublicKey: CryptoKey;
+        },
+        EncryptionTypes.hpkeJs
+    >
     | MakeConditionalType<
-          {
-              recipientPublicKey: Uint8Array;
-          },
-          EncryptionTypes.ntru | EncryptionTypes.crystalsKyber | EncryptionTypes.mceliece
-      >;
+        {
+            recipientPublicKey: Uint8Array;
+        },
+        EncryptionTypes.ntru | EncryptionTypes.crystalsKyber | EncryptionTypes.mceliece
+    >;
 export const encryptData = $(async function <Type extends EncryptionTypes>(
     data: Uint8Array,
     opts: { type: Type } & Input,
@@ -91,7 +91,7 @@ export const encryptData = $(async function <Type extends EncryptionTypes>(
             return { encryptedData, publicKey, type: opts.type };
         }
         case EncryptionTypes.hpkeJs: {
-            const { recipientPublicKey } = opts as PickFromConditionalType<Input, typeof opts.type>;
+            const { recipientPublicKey } = opts as PickFromConditionalType<Input, EncryptionTypes.hpkeJs>;
             if (!hpkeJsSuite) return null;
             const sender = await hpkeJsSuite.createSenderContext({
                 recipientPublicKey: recipientPublicKey,
@@ -103,7 +103,7 @@ export const encryptData = $(async function <Type extends EncryptionTypes>(
 
         //Code based encryptions
         case EncryptionTypes.ntru: {
-            const { recipientPublicKey } = opts as PickFromConditionalType<Input, typeof opts.type>;
+            const { recipientPublicKey } = opts as PickFromConditionalType<Input, EncryptionTypes.ntru>;
             const { cyphertext: cypherText, secret } = await ntru.encrypt(recipientPublicKey);
 
             const iv = crypto.getRandomValues(new Uint8Array(24));
@@ -118,7 +118,7 @@ export const encryptData = $(async function <Type extends EncryptionTypes>(
             return { encryptedData: new Uint8Array(encryptedData), type: opts.type, cypherText, iv };
         }
         case EncryptionTypes.mceliece: {
-            const { recipientPublicKey } = opts as PickFromConditionalType<Input, typeof opts.type>;
+            const { recipientPublicKey } = opts as PickFromConditionalType<Input, EncryptionTypes.mceliece>;
             const { cyphertext: cypherText, secret } = await mceliece.encrypt(recipientPublicKey);
 
             const iv = crypto.getRandomValues(new Uint8Array(24));
@@ -133,7 +133,7 @@ export const encryptData = $(async function <Type extends EncryptionTypes>(
             return { encryptedData: new Uint8Array(encryptedData), type: opts.type, cypherText, iv };
         }
         case EncryptionTypes.crystalsKyber: {
-            const { recipientPublicKey } = opts as PickFromConditionalType<Input, typeof opts.type>;
+            const { recipientPublicKey } = opts as PickFromConditionalType<Input, EncryptionTypes.crystalsKyber>;
             const sender = new Kyber1024();
             const [cypherText, secret] = await sender.encap(recipientPublicKey);
 
@@ -190,8 +190,8 @@ type ExtractMultipleEncryptionOutput<Arr extends readonly { type: EncryptionType
     ...infer Rest,
 ]
     ? First extends EncryptionTypes
-        ? Rest extends { type: EncryptionTypes }[]
-            ? readonly [PickFromConditionalType<EncryptionOutput, First>, ...ExtractMultipleEncryptionOutput<Rest>]
-            : readonly []
-        : readonly []
+    ? Rest extends { type: EncryptionTypes }[]
+    ? readonly [PickFromConditionalType<EncryptionOutput, First>, ...ExtractMultipleEncryptionOutput<Rest>]
+    : readonly []
+    : readonly []
     : readonly [];
