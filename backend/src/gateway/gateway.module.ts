@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
-import { MyGateway } from './gateway';
+import { RoomGateway } from './gateway';
 
 @Module({
-    providers: [MyGateway],
+    providers: [RoomGateway],
 })
-export class GatewayModule {}
+export class GatewayModule { }

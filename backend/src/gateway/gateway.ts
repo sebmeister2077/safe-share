@@ -11,7 +11,7 @@ import { Room } from 'src/models/Room';
         origin: '*', //process.env.CLIENT_URL,
     },
 })
-export class MyGateway implements OnModuleInit {
+export class RoomGateway implements OnModuleInit {
     @WebSocketServer()
     server: Server;
 
