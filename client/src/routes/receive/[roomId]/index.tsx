@@ -7,6 +7,9 @@ import toastr from 'toastr';
 import Button from '~/components/button';
 import { SocketEventTypes } from '~/enums/SocketEventTypes';
 import { EncryptionTypes } from '~/enums/encryptionTypes';
+import { prepareKeygens$ } from '~/utils/encryption/prepareKeyGens';
+import { SECOND_MS } from '~/constants/time';
+import { encryptionsThatRequireInput, EncryptionTypesThatRequireInputs } from '~/utils/encryption/handlePrepareEncription';
 
 export default component$(() => {
     const loc = useLocation();
@@ -29,7 +32,12 @@ export default component$(() => {
         console.log(loc);
         // socket.emit('join-room', loc.params.roomId, code);
 
-        socket.once(SocketEventTypes.RequestPublicRequestKey, ({ encryptionTypes }: Record<'encryptionTypes', EncryptionTypes[]>) => {});
+        socket.once(
+            SocketEventTypes.RequestPublicRequestKey,
+            async ({ encryptionTypes }: Record<'encryptionTypes', EncryptionTypesThatRequireInputs[]>) => {
+                return await prepareKeygens$(AbortSignal.timeout(5 * SECOND_MS), encryptionTypes);
+            },
+        );
         // socket.on('send-room', (val) => {
         //     console.log('🚀 ~ file: index.tsx:16 ~ socket.on ~ val:', val);
         //     socketStore.userResponse = val;

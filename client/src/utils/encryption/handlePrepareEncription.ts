@@ -3,28 +3,58 @@ import { Socket } from "socket.io-client"
 import { EncryptionDuration, encryptionMappings } from "~/enums/encryptionDuration"
 import { EncryptionTypes } from "~/enums/encryptionTypes"
 import { SocketEventTypes } from "~/enums/SocketEventTypes"
+import { ArrayValues } from "~/models/UtilityTypes"
 
 
+export type EncryptionTypesThatRequireInputs = ArrayValues<typeof encryptionsThatRequireInput>;
 
-const encryptionsThatRequireInput = [
+export const encryptionsThatRequireInput = [
     EncryptionTypes.ntru, EncryptionTypes.crystalsKyber, EncryptionTypes.mceliece, EncryptionTypes.hpkeJs
-]
+] as const
 export const handlePrepareEncryption = $(async (encryptionDuration: EncryptionDuration, socket: Socket) => {
-    const typesToBeFetched: EncryptionTypes[] = [];
-    encryptionsThatRequireInput.forEach(encryptionType => {
-        for (let i = 1; i < encryptionDuration; i++) {
-            if (encryptionMappings[i as EncryptionDuration].includes(encryptionType)) {
-                typesToBeFetched.push(encryptionType);
-                break;
-            }
-
-        }
-    })
+    // please make this be ok
+    // const typesToBeFetched: [EncryptionTypes.hpkeJs, EncryptionTypes.crystalsKyber, EncryptionTypes.ntru] | [EncryptionTypes.hpkeJs, EncryptionTypes.crystalsKyber, EncryptionTypes.ntru, EncryptionTypes.mceliece] = [
+    //     EncryptionTypes.hpkeJs, EncryptionTypes.crystalsKyber, EncryptionTypes.ntru
+    // ];
+    const typesToBeFetched: TypesToBeFetched<typeof encryptionDuration> = encryptionDuration >= EncryptionDuration.High ? [
+        EncryptionTypes.hpkeJs,
+        EncryptionTypes.ntru,
+        EncryptionTypes.crystalsKyber,
+        EncryptionTypes.mceliece
+    ] as const : [
+        EncryptionTypes.hpkeJs,
+        EncryptionTypes.ntru,
+        EncryptionTypes.crystalsKyber
+    ] as const
 
     const response = await handleRequestPublicKey(typesToBeFetched)
+    const last = response[3];
     console.log("🚀 ~ handlePrepareEncryption ~ response:", response)
 
-    async function handleRequestPublicKey(encryptionTypes: EncryptionTypes[]): Promise<any> {
+
+    async function handleRequestPublicKey<T extends EncryptionTypesThatRequireInputs, Arr extends readonly T[]>(encryptionTypes: Arr): Promise<GetOutputForTuple<Arr>> {
         return socket.emitWithAck(SocketEventTypes.RequestPublicRequestKey, { encryptionTypes })
     }
+
 })
+
+type TypesToBeFetched<Duration extends EncryptionDuration> = Duration extends EncryptionDuration.Fast ? WhereRequiresInput<EncryptionDuration.Fast> :
+    Duration extends EncryptionDuration.Medium ? [...WhereRequiresInput<EncryptionDuration.Fast>, ...WhereRequiresInput<EncryptionDuration.Medium>] :
+    Duration extends EncryptionDuration.High ? [...WhereRequiresInput<EncryptionDuration.Fast>, ...WhereRequiresInput<EncryptionDuration.Medium>, ...WhereRequiresInput<EncryptionDuration.High>] :
+    [...WhereRequiresInput<EncryptionDuration.Fast>, ...WhereRequiresInput<EncryptionDuration.Medium>, ...WhereRequiresInput<EncryptionDuration.High>, ...WhereRequiresInput<EncryptionDuration.UltraHigh>]
+
+type WhereRequiresInput<Duration extends EncryptionDuration, It extends number[] = []> = It["length"] extends typeof encryptionMappings[Duration]['length']
+    ? [] : typeof encryptionMappings[Duration][It['length']] extends EncryptionTypesThatRequireInputs
+    ? [typeof encryptionMappings[Duration][It['length']], ...WhereRequiresInput<Duration, [...It, It["length"]]>]
+    : WhereRequiresInput<Duration, [...It, It["length"]]>
+
+type GetOutputForTuple<Tuple extends readonly EncryptionTypesThatRequireInputs[], Iterator extends number[] = []> = Iterator['length'] extends Tuple['length'] ? [{ type: Tuple[Iterator['length']]; keys: OutputMapping[Tuple[Iterator['length']]] }] : [{ type: Tuple[Iterator['length']]; keys: OutputMapping[Tuple[Iterator['length']]] }, ...GetOutputForTuple<Tuple, [...Iterator, Iterator['length']]>]
+
+type KeygenResultObject = Record<"publicKey" | "privateKey", Uint8Array>
+type KeygenResultArray = [Uint8Array, Uint8Array];
+type OutputMapping = {
+    [EncryptionTypes.crystalsKyber]: KeygenResultArray;
+    [EncryptionTypes.hpkeJs]: CryptoKey,
+    [EncryptionTypes.ntru]: KeygenResultObject
+    [EncryptionTypes.mceliece]: KeygenResultObject
+}

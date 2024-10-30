@@ -27,18 +27,18 @@ export const encryptionDurationsList: SelectValue<EncryptionDuration>[] = [
     }
 ]
 
-export const encryptionMappings: Record<EncryptionDuration, EncryptionTypes[]> = {
+export const encryptionMappings = {
     // < 500 ms
     [EncryptionDuration.Fast]: [
         EncryptionTypes.superdilithium,
-        EncryptionTypes.hpkeJs,
+        EncryptionTypes.hpkeJs,// keygen
         EncryptionTypes.falcon,
-        EncryptionTypes.ntru,
-        EncryptionTypes.crystalsKyber
-    ],
+        EncryptionTypes.ntru,// keygen
+        EncryptionTypes.crystalsKyber// keygen
+    ] as const,
     // < 5s
-    [EncryptionDuration.Medium]: [EncryptionTypes.dilithiumCrystals],
-    [EncryptionDuration.High]: [EncryptionTypes.mceliece],
+    [EncryptionDuration.Medium]: [EncryptionTypes.dilithiumCrystals] as const,
+    [EncryptionDuration.High]: [EncryptionTypes.mceliece] as const, // keygen
     // > 20s
-    [EncryptionDuration.UltraHigh]: [EncryptionTypes.sphincs, EncryptionTypes.supersphincs]
-}
+    [EncryptionDuration.UltraHigh]: [EncryptionTypes.sphincs, EncryptionTypes.supersphincs] as const
+} satisfies Record<EncryptionDuration, EncryptionTypes[]>

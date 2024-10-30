@@ -91,10 +91,9 @@ export class RoomGateway implements OnModuleInit {
         if (!canUserSendMessage) {
             throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
         }
-        client.to(roomId).timeout(5 * SECOND_MS).emit(SocketEventTypes.RequestPublicRequestKey, (err, responses) => {
-            console.log("responses:", responses)
-            return responses;
-        });
+        return await client.to(roomId)
+            .timeout(5 * SECOND_MS)
+            .emitWithAck(SocketEventTypes.RequestPublicRequestKey);
     }
 
     private getCurrentUserRoom(client: Socket): Room | null {
