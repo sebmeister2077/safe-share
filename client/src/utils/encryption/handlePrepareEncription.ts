@@ -1,6 +1,6 @@
 import { $ } from '@builder.io/qwik';
 import { Socket } from 'socket.io-client';
-import { EncryptionDuration, encryptionMappings } from '~/enums/encryptionDuration';
+import { EncryptionDuration, encryptionDurationMappings } from '~/enums/encryptionDuration';
 import { EncryptionTypes } from '~/enums/encryptionTypes';
 import { SocketEventTypes } from '~/enums/SocketEventTypes';
 import { ArrayValues, Equals } from '~/models/UtilityTypes';
@@ -53,12 +53,49 @@ type TypesToBeFetched<Duration extends EncryptionDuration> = Duration extends En
 type WhereRequiresInput<
     Duration extends EncryptionDuration,
     It extends number[] = [],
-> = It['length'] extends (typeof encryptionMappings)[Duration]['length']
+> = It['length'] extends (typeof encryptionDurationMappings)[Duration]['length']
     ? []
-    : (typeof encryptionMappings)[Duration][It['length']] extends EncryptionTypesThatRequireInputs
-    ? [(typeof encryptionMappings)[Duration][It['length']], ...WhereRequiresInput<Duration, [...It, It['length']]>]
+    : (typeof encryptionDurationMappings)[Duration][It['length']] extends EncryptionTypesThatRequireInputs
+    ? [(typeof encryptionDurationMappings)[Duration][It['length']], ...WhereRequiresInput<Duration, [...It, It['length']]>]
     : WhereRequiresInput<Duration, [...It, It['length']]>;
 
+export type CascadingTypesForDuration<Duration extends EncryptionDuration> = Duration extends EncryptionDuration.Fast
+    ? EncryptionTypesForDuration<EncryptionDuration.Fast>
+    : Duration extends EncryptionDuration.Medium
+    ? [...EncryptionTypesForDuration<EncryptionDuration.Fast>, ...EncryptionTypesForDuration<EncryptionDuration.Medium>]
+    : Duration extends EncryptionDuration.High
+    ? [
+        ...EncryptionTypesForDuration<EncryptionDuration.Fast>,
+        ...EncryptionTypesForDuration<EncryptionDuration.Medium>,
+        ...EncryptionTypesForDuration<EncryptionDuration.High>,
+    ]
+    : [
+        ...EncryptionTypesForDuration<EncryptionDuration.Fast>,
+        ...EncryptionTypesForDuration<EncryptionDuration.Medium>,
+        ...EncryptionTypesForDuration<EncryptionDuration.High>,
+        ...EncryptionTypesForDuration<EncryptionDuration.UltraHigh>,
+    ];
+type EncryptionTypesForDuration<Duration extends EncryptionDuration,
+    It extends number[] = []> = It['length'] extends (typeof encryptionDurationMappings)[Duration]['length']
+    ? []
+    : [(typeof encryptionDurationMappings)[Duration][It['length']], ...EncryptionTypesForDuration<Duration, [...It, It['length']]>]
+
+export function getCascadingEncryptionTypesForDuration<D extends EncryptionDuration>(duration: D): CascadingTypesForDuration<D> {
+    const result: EncryptionTypes[] = [];
+    switch (duration) {
+        case EncryptionDuration.UltraHigh:
+            result.unshift(...encryptionDurationMappings[duration])
+        case EncryptionDuration.High:
+            result.unshift(...encryptionDurationMappings[duration])
+
+        case EncryptionDuration.Medium:
+            result.unshift(...encryptionDurationMappings[duration])
+        case EncryptionDuration.Fast:
+            result.unshift(...encryptionDurationMappings[duration])
+
+    }
+    return result as CascadingTypesForDuration<D>
+}
 type GetOutputForTuple<
     Tuple extends readonly EncryptionTypesThatRequireInputs[],
     Iterator extends number[] = [],

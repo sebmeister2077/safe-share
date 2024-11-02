@@ -27,7 +27,7 @@ export const encryptionDurationsList: SelectValue<EncryptionDuration>[] = [
     }
 ]
 
-export const encryptionMappings = {
+export const encryptionDurationMappings = {
     // < 500 ms
     [EncryptionDuration.Fast]: [
         EncryptionTypes.superdilithium,

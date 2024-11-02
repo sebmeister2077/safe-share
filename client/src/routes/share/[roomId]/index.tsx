@@ -15,7 +15,7 @@ import toastr from 'toastr';
 import { EncryptionTypes, getTextForEncriptionType } from '~/enums/encryptionTypes';
 import styles from './styles.css?inline';
 import { SocketEventTypes } from '~/enums/SocketEventTypes';
-import { encryptData, EncryptDataInput } from '~/utils/encryption/encryptData';
+import { encryptData, EncryptDataInput, encryptMultipleTimes } from '~/utils/encryption/encryptData';
 import { decryptData } from '~/utils/encryption/decryptData';
 import { nanoid } from 'nanoid';
 import RadioInput from '~/components/inputs/RadioInput';
@@ -27,7 +27,13 @@ import { EncryptionDuration, encryptionDurationsList } from '~/enums/encryptionD
 import TextAreaInput from '~/components/inputs/TextAreaInput';
 import { Kyber1024 } from 'crystals-kyber-js';
 import { PickFromConditionalType } from '~/models/UtilityTypes';
-import { handlePrepareEncryption, KeygenResultObject } from '~/utils/encryption/handlePrepareEncription';
+import {
+    handlePrepareEncryption,
+    KeygenResultObject,
+    CascadingTypesForDuration,
+    getCascadingEncryptionTypesForDuration,
+    encryptionsThatRequireInput,
+} from '~/utils/encryption/handlePrepareEncription';
 import { MINUTE_MS } from '~/constants/time';
 import { encodeData } from '~/utils/encryption/encodeData';
 
@@ -81,43 +87,44 @@ export default component$(() => {
         const { encryptionDuration, text } = data;
         if (!text || !encryptionDuration) return;
 
+        // encryption types which require a pulic key to sign the data
         handlePrepareEncryption(AbortSignal.timeout(1 * MINUTE_MS), encryptionDuration, socketStore.socket).then(
             async (encryptionInputs) => {
-                let encodedData = encodeData(text);
+                const encodedData = encodeData(text);
 
-                let encryptedData: null | any = null;
-                for (const input of encryptionInputs) {
-                    if (input.type === undefined) continue;
-                    switch (input.type) {
-                        case EncryptionTypes.hpkeJs: {
-                            const result = await encryptData(encodedData, {
-                                type: EncryptionTypes.hpkeJs,
-                                recipientPublicKey: input.keys,
-                            } satisfies EncryptDataInput);
+                const orderedEncryptionTypes = getCascadingEncryptionTypesForDuration(encryptionDuration);
 
-                            break;
+                const encryptedData = encryptMultipleTimes(
+                    encodedData,
+                    orderedEncryptionTypes.map((type) => {
+                        if (!encryptionsThatRequireInput.includes(type as any))
+                            return {
+                                type,
+                            } as EncryptDataInput;
+
+                        const input = encryptionInputs.find((input) => input.type == type);
+                        if (!input) throw Error('Input data was not found while encrypting');
+                        let recipientPublicKey: CryptoKey | Uint8Array | null = null;
+
+                        switch (input.type) {
+                            case EncryptionTypes.hpkeJs:
+                                break;
+                            case EncryptionTypes.crystalsKyber:
+                            case EncryptionTypes.ntru:
+                                recipientPublicKey = input.keys.publicKey;
+                                break;
+                            case EncryptionTypes.mceliece:
+                                recipientPublicKey = (input.keys as KeygenResultObject).publicKey;
+                                break;
                         }
-                        case EncryptionTypes.ntru:
-                        case EncryptionTypes.crystalsKyber: {
-                            const result = await encryptData(encodedData, {
-                                type: input.type,
-                                recipientPublicKey: input.keys.publicKey,
-                            } satisfies EncryptDataInput);
-
-                            break;
-                        }
-                        case EncryptionTypes.mceliece: {
-                            if (input.type !== EncryptionTypes.mceliece) return;
-
-                            const result = await encryptData(encodedData, {
-                                type: input.type,
-                                recipientPublicKey: (input.keys as KeygenResultObject).publicKey,
-                            } satisfies EncryptDataInput);
-
-                            break;
-                        }
-                    }
-                }
+                        if (!recipientPublicKey) throw new Error('Public key is null while encrypting');
+                        return {
+                            type,
+                            recipientPublicKey,
+                        } as EncryptDataInput;
+                    }),
+                );
+                console.log('🚀 ~ encryptedData:', encryptedData);
             },
         );
 
