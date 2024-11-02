@@ -15,7 +15,7 @@ import toastr from 'toastr';
 import { EncryptionTypes, getTextForEncriptionType } from '~/enums/encryptionTypes';
 import styles from './styles.css?inline';
 import { SocketEventTypes } from '~/enums/SocketEventTypes';
-import { encryptData } from '~/utils/encryption/encryptData';
+import { encryptData, EncryptDataInput } from '~/utils/encryption/encryptData';
 import { decryptData } from '~/utils/encryption/decryptData';
 import { nanoid } from 'nanoid';
 import RadioInput from '~/components/inputs/RadioInput';
@@ -27,8 +27,9 @@ import { EncryptionDuration, encryptionDurationsList } from '~/enums/encryptionD
 import TextAreaInput from '~/components/inputs/TextAreaInput';
 import { Kyber1024 } from 'crystals-kyber-js';
 import { PickFromConditionalType } from '~/models/UtilityTypes';
-import { handlePrepareEncryption } from '~/utils/encryption/handlePrepareEncription';
+import { handlePrepareEncryption, KeygenResultObject } from '~/utils/encryption/handlePrepareEncription';
 import { MINUTE_MS } from '~/constants/time';
+import { encodeData } from '~/utils/encryption/encodeData';
 
 const encryptions = Object.values(EncryptionTypes).filter(Number.isInteger) as EncryptionTypes[];
 export default component$(() => {
@@ -76,11 +77,49 @@ export default component$(() => {
     const handleSendContentsSubmit$ = $(({ target }: QwikSubmitEvent) => {
         if (!(target instanceof HTMLFormElement) || !socketStore.socket) return;
         const formData = new FormData(target);
-        const textContent = formData.get('text');
-        const encryptionDuration = formData.get('encryptionDuration') as EncryptionDuration | null;
-        if (!textContent || !encryptionDuration) return;
+        const data = Object.fromEntries(formData.entries()) as unknown as { encryptionDuration: EncryptionDuration; text: string };
+        const { encryptionDuration, text } = data;
+        if (!text || !encryptionDuration) return;
 
-        handlePrepareEncryption(AbortSignal.timeout(1 * MINUTE_MS), encryptionDuration, socketStore.socket);
+        handlePrepareEncryption(AbortSignal.timeout(1 * MINUTE_MS), encryptionDuration, socketStore.socket).then(
+            async (encryptionInputs) => {
+                let encodedData = encodeData(text);
+
+                let encryptedData: null | any = null;
+                for (const input of encryptionInputs) {
+                    if (input.type === undefined) continue;
+                    switch (input.type) {
+                        case EncryptionTypes.hpkeJs: {
+                            const result = await encryptData(encodedData, {
+                                type: EncryptionTypes.hpkeJs,
+                                recipientPublicKey: input.keys,
+                            } satisfies EncryptDataInput);
+
+                            break;
+                        }
+                        case EncryptionTypes.ntru:
+                        case EncryptionTypes.crystalsKyber: {
+                            const result = await encryptData(encodedData, {
+                                type: input.type,
+                                recipientPublicKey: input.keys.publicKey,
+                            } satisfies EncryptDataInput);
+
+                            break;
+                        }
+                        case EncryptionTypes.mceliece: {
+                            if (input.type !== EncryptionTypes.mceliece) return;
+
+                            const result = await encryptData(encodedData, {
+                                type: input.type,
+                                recipientPublicKey: (input.keys as KeygenResultObject).publicKey,
+                            } satisfies EncryptDataInput);
+
+                            break;
+                        }
+                    }
+                }
+            },
+        );
 
         // encrypt text using selected options
 

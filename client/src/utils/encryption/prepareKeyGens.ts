@@ -16,7 +16,12 @@ export const prepareKeygens$ = $(async function <Arr extends EncryptionTypesThat
             // https://www.npmjs.com/package/crystals-kyber-js
             case EncryptionTypes.crystalsKyber: {
                 const recipient = new Kyber1024();
-                promises.push({ type, keys: getPromiseValueOrNull(recipient.generateKeyPair()) })
+                promises.push({
+                    type, keys: getPromiseValueOrNull(recipient.generateKeyPair().then((arr) => ({
+                        "publicKey": arr[0],
+                        "privateKey": arr[1]
+                    })))
+                })
                 break;
             }
             // https://www.npmjs.com/package/hpke-js/v/1.2.3
