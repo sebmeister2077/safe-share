@@ -8,7 +8,7 @@ import { mceliece } from "mceliece";
 import { $ } from "@builder.io/qwik";
 
 
-export const prepareKeygens$ = $(async function <Arr extends EncryptionTypesThatRequireInputs[]>(encryptionTypes: Arr) {
+export const prepareKeygens = $(async function <Arr extends EncryptionTypesThatRequireInputs[]>(signal: AbortSignal, encryptionTypes: Arr) {
     const promises: { type: EncryptionTypesThatRequireInputs, keys: Promise<any> }[] = []
     encryptionTypes.forEach(type => {
 
@@ -62,5 +62,5 @@ export const prepareKeygens$ = $(async function <Arr extends EncryptionTypesThat
 
     await Promise.allSettled(promises.map(p => p.keys))
 
-
+    return promises
 })

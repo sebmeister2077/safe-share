@@ -19,7 +19,9 @@ export class RoomGateway implements OnModuleInit {
     onModuleInit() {
         this.server.on('connection', (socket) => {
             const currentId = socket.id;
+            console.log(`Someone connected ${currentId}`)
             socket.on('disconnect', (reason) => {
+                console.log(`Someone connected ${currentId}`)
                 const roomsToBeClosed = this.removeCurrentUserRooms(currentId);
                 socket.to(roomsToBeClosed.map((room) => room.id)).emit(SocketEventTypes.LeaveRoom);
             });
@@ -30,7 +32,9 @@ export class RoomGateway implements OnModuleInit {
     @SubscribeMessage(SocketEventTypes.JoinRoom)
     onJoinRoom(@MessageBody('roomId') roomId: string, @MessageBody('code') code: string, @ConnectedSocket() client: Socket) {
         const room = this.getRoomById(roomId);
-        if (!room || !room.validCodes.has(code)) throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
+        if (!room)
+            //|| !room.validCodes.has(code)) 
+            throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
         room.validCodes.delete(code);
         client.join(roomId);
         client.to(roomId).emit(SocketEventTypes.UserConnected, client.id);
@@ -60,6 +64,8 @@ export class RoomGateway implements OnModuleInit {
     onCreateRoom(@MessageBody("roomId") roomId: string, @MessageBody("useOneTimeCodes") useOneTimeCodes: boolean, @ConnectedSocket() client: Socket) {
         const currentUserRoom = this.getCurrentUserRoom(client);
         if (currentUserRoom) {
+            const roomAlreadyExists = currentUserRoom.id === roomId
+            if (roomAlreadyExists) return;
             const deletedRooms = this.removeCurrentUserRooms(client.id);
             deletedRooms.forEach((r) => {
                 client.leave(r.id);
@@ -86,14 +92,19 @@ export class RoomGateway implements OnModuleInit {
     }
 
     @SubscribeMessage(SocketEventTypes.RequestPublicRequestKey)
-    async onRequestPublicRequestKey(@MessageBody('roomId') roomId: string, @ConnectedSocket() client: Socket) {
+    async onRequestPublicRequestKey(@MessageBody('roomId') roomId: string, @MessageBody("encryptionTypes") encryptionTypes: any[], @ConnectedSocket() client: Socket) {
         const canUserSendMessage = Boolean(this.getCurrentUserRoom(client));
+        console.log(`Received RequestPublicRequestKey event to roomId: ${roomId}`)
         if (!canUserSendMessage) {
             throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
         }
-        return await client.to(roomId)
+
+        const response = await client.to(roomId)
             .timeout(5 * SECOND_MS)
-            .emitWithAck(SocketEventTypes.RequestPublicRequestKey);
+            .emitWithAck(SocketEventTypes.RequestPublicRequestKey, { encryptionTypes });
+
+        console.log("Response from client:", Boolean(response));
+        return response;
     }
 
     private getCurrentUserRoom(client: Socket): Room | null {

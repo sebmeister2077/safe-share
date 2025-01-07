@@ -13,7 +13,7 @@ export const encryptionsThatRequireInput = [
     EncryptionTypes.mceliece,
     EncryptionTypes.hpkeJs,
 ] as const;
-export const handlePrepareEncryption = $(async (encryptionDuration: EncryptionDuration, socket: Socket) => {
+export const handlePrepareEncryption = $(async function (signal: AbortSignal, encryptionDuration: EncryptionDuration, socket: Socket, roomId: string) {
     // please make this be ok
     // const typesToBeFetched: [EncryptionTypes.hpkeJs, EncryptionTypes.crystalsKyber, EncryptionTypes.ntru] | [EncryptionTypes.hpkeJs, EncryptionTypes.crystalsKyber, EncryptionTypes.ntru, EncryptionTypes.mceliece] = [
     //     EncryptionTypes.hpkeJs, EncryptionTypes.crystalsKyber, EncryptionTypes.ntru
@@ -23,13 +23,16 @@ export const handlePrepareEncryption = $(async (encryptionDuration: EncryptionDu
             ? ([EncryptionTypes.hpkeJs, EncryptionTypes.ntru, EncryptionTypes.crystalsKyber, EncryptionTypes.mceliece] as const)
             : ([EncryptionTypes.hpkeJs, EncryptionTypes.ntru, EncryptionTypes.crystalsKyber] as const);
 
+    console.log("preparing encryption")
     const response = await handleRequestPublicKey(typesToBeFetched);
 
+    console.log("requested public keys succesfully");
     return response;
     async function handleRequestPublicKey<T extends EncryptionTypesThatRequireInputs, Arr extends readonly T[]>(
         encryptionTypes: Arr,
     ): Promise<GetOutputForTuple<Arr>> {
-        return socket.emitWithAck(SocketEventTypes.RequestPublicRequestKey, { encryptionTypes });
+        console.log("Emmiting socket request public keys event")
+        return socket.emitWithAck(SocketEventTypes.RequestPublicRequestKey, { encryptionTypes, roomId });
     }
 });
 

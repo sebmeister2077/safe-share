@@ -50,15 +50,24 @@ export default component$(() => {
             socket.emit(SocketEventTypes.LeaveRoom);
         });
         const apiURL: string = import.meta.env.PUBLIC_API_URL;
+        console.log('🚀 ~ apiURL:', apiURL);
         const socket = io(apiURL);
-        socket.emit(SocketEventTypes.JoinRoom, loc.params.roomId);
+        console.log('🚀 ~ socket:', socket);
+
+        const code = nanoid();
+        const url = loc.url.href.replace('share', 'receive') + `?code=${code}`;
+        const body: CreateRoomDto = { roomId, useOneTimeCodes: false };
+
+        socket.emit(SocketEventTypes.CreateRoom, body);
+
+        socket.emit(SocketEventTypes.JoinRoom, { roomId: loc.params.roomId });
         socketStore.socket = noSerialize(socket);
 
         socket.on(SocketEventTypes.UserConnected, function (otherId) {
             console.log(`another user connected  otherId:${otherId}  myId:${socket.id}`);
         });
 
-        console.log('testing encryption...');
+        // console.log('testing encryption...');
         const message = 'Hello';
         const bytes = new TextEncoder().encode(message);
 
@@ -82,13 +91,14 @@ export default component$(() => {
 
     const handleSendContentsSubmit$ = $(({ target }: QwikSubmitEvent) => {
         if (!(target instanceof HTMLFormElement) || !socketStore.socket) return;
+        console.log('clicked on sending contents');
         const formData = new FormData(target);
         const data = Object.fromEntries(formData.entries()) as unknown as { encryptionDuration: EncryptionDuration; text: string };
         const { encryptionDuration, text } = data;
         if (!text || !encryptionDuration) return;
 
         // encryption types which require a pulic key to sign the data
-        handlePrepareEncryption(AbortSignal.timeout(1 * MINUTE_MS), encryptionDuration, socketStore.socket).then(
+        handlePrepareEncryption(AbortSignal.timeout(1 * MINUTE_MS), encryptionDuration, socketStore.socket, roomId).then(
             async (encryptionInputs) => {
                 const encodedData = encodeData(text);
 
@@ -146,7 +156,7 @@ export default component$(() => {
 
     return (
         <form preventdefault:submit class="flex flex-col gap-6 p-8 text-white" onSubmit$={handleSendContentsSubmit$}>
-            <TextAreaInput name="text" label="Write your secret text here" />
+            <TextAreaInput name="text" label="Write your secret text here" defaultValue="Test encryption sending" />
             <SelectInput name="encryptionDuration" label="Encryption Duration" values={encryptionDurationsList} />
             <Button type="submit">Send Contents</Button>
             <Button onClick$={handleCopyRoomClick$}>Copy room to clipboard</Button>
