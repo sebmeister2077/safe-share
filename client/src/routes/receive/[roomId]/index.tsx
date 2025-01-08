@@ -2,7 +2,7 @@ import { $, component$, type NoSerialize, noSerialize, useSignal, useStore, useV
 import { useLocation, useNavigate } from '@builder.io/qwik-city';
 import { nanoid } from 'nanoid';
 import { io, type Socket } from 'socket.io-client';
-import { encryptData } from '~/utils/encryption/encryptData';
+import { encryptData, hpkeJsSuite } from '~/utils/encryption/encryptData';
 import toastr from 'toastr';
 import Button from '~/components/button';
 import { SocketEventTypes } from '~/enums/SocketEventTypes';
@@ -10,6 +10,7 @@ import { EncryptionTypes } from '~/enums/encryptionTypes';
 import { prepareKeygens } from '~/utils/encryption/prepareKeyGens';
 import { SECOND_MS } from '~/constants/time';
 import { encryptionsThatRequireInput, EncryptionTypesThatRequireInputs } from '~/utils/encryption/handlePrepareEncription';
+import { DhkemP256HkdfSha256 } from '@hpke/core';
 
 export default component$(() => {
     const loc = useLocation();
@@ -28,30 +29,34 @@ export default component$(() => {
         // }
         // console.log(code);
         track(() => roomId);
-        cleanup(() => {
-            socket.emit(SocketEventTypes.LeaveRoom);
-        });
         const apiURL: string = import.meta.env.PUBLIC_API_URL;
         console.log('🚀 ~ apiURL:', apiURL);
         const socket = io(apiURL);
+        cleanup(() => {
+            socket.emit(SocketEventTypes.LeaveRoom);
+        });
         socket.emit(SocketEventTypes.JoinRoom, { roomId: loc.params.roomId });
         socketStore.socket = noSerialize(socket);
         // socket.emit('join-room', loc.params.roomId, code);
 
-        socket.on(SocketEventTypes.RequestPublicRequestKey, () => {
-            console.log('RECEIVED EVENT');
-            return 'HELLOOO';
-        });
-        // socket.on(
-        //     SocketEventTypes.RequestPublicRequestKey,
-        //     async ({ encryptionTypes }: Record<'encryptionTypes', EncryptionTypesThatRequireInputs[]>) => {
-        //         console.log('🚀 ~ encryptionTypes:', encryptionTypes);
-        //         console.log('received prepare keygen request');
-        //         const result = await prepareKeygens(AbortSignal.timeout(5 * SECOND_MS), encryptionTypes);
-        //         console.log('🚀 ~ result:', result);
-        //         return result;
-        //     },
-        // );
+        setTimeout(() => {
+            console.log(socket.id);
+        }, 100);
+        socket.on(
+            SocketEventTypes.RequestPublicRequestKey,
+            async ({ encryptionTypes }: Record<'encryptionTypes', EncryptionTypesThatRequireInputs[]>) => {
+                console.log('🚀 ~ encryptionTypes:', encryptionTypes);
+                console.log('received prepare keygen request');
+                const result = await prepareKeygens(AbortSignal.timeout(5 * SECOND_MS), encryptionTypes);
+                console.log('🚀 ~ result:', result);
+
+                const k: CryptoKey = result.find((t) => t.type === EncryptionTypes.hpkeJs)?.keys.publicKey;
+                console.log('🚀 ~ k:', k);
+                const publicK = await new DhkemP256HkdfSha256().serializePublicKey(k);
+                console.log('🚀 ~ publicK:', publicK);
+                socket.emit(SocketEventTypes.SendPublicRequestKey, result);
+            },
+        );
         // socket.on('send-room', (val) => {
         //     console.log('🚀 ~ file: index.tsx:16 ~ socket.on ~ val:', val);
         //     socketStore.userResponse = val;

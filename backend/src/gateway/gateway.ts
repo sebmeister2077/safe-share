@@ -22,8 +22,10 @@ export class RoomGateway implements OnModuleInit {
             console.log(`Someone connected ${currentId}`)
             socket.on('disconnect', (reason) => {
                 console.log(`Someone connected ${currentId}`)
-                const roomsToBeClosed = this.removeCurrentUserRooms(currentId);
+                this.removeCurrentReceivingUserFromRooms(currentId)
+                const roomsToBeClosed = this.removeCurrentSendingUserRooms(currentId);
                 socket.to(roomsToBeClosed.map((room) => room.id)).emit(SocketEventTypes.LeaveRoom);
+
             });
         });
     }
@@ -37,7 +39,11 @@ export class RoomGateway implements OnModuleInit {
             throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
         room.validCodes.delete(code);
         client.join(roomId);
-        client.to(roomId).emit(SocketEventTypes.UserConnected, client.id);
+
+        const clientId = client.id
+        if (clientId !== room.senderId)
+            room.receiverIds.add(clientId)
+        this.server.to(roomId).except(clientId).emit(SocketEventTypes.UserConnected, client.id);
         console.log('join RoomId ', roomId);
     }
     @SubscribeMessage(SocketEventTypes.CreateRoomCode)
@@ -54,7 +60,7 @@ export class RoomGateway implements OnModuleInit {
 
     @SubscribeMessage(SocketEventTypes.LeaveRoom)
     onLeaveRoom(@ConnectedSocket() client: Socket) {
-        const leavingRooms = this.removeCurrentUserFromRooms(client.id);
+        const leavingRooms = this.removeCurrentReceivingUserFromRooms(client.id);
         leavingRooms.forEach((r) => {
             client.leave(r.id);
         });
@@ -66,7 +72,7 @@ export class RoomGateway implements OnModuleInit {
         if (currentUserRoom) {
             const roomAlreadyExists = currentUserRoom.id === roomId
             if (roomAlreadyExists) return;
-            const deletedRooms = this.removeCurrentUserRooms(client.id);
+            const deletedRooms = this.removeCurrentSendingUserRooms(client.id);
             deletedRooms.forEach((r) => {
                 client.leave(r.id);
             });
@@ -87,24 +93,40 @@ export class RoomGateway implements OnModuleInit {
         if (!canUserSendMessage) {
             throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
         }
-        client.to(roomId).emit(SocketEventTypes.SendRoom, data);
+        this.server.to(roomId).except(client.id).emit(SocketEventTypes.SendRoom, data);
         console.log('send room: ', data);
     }
 
     @SubscribeMessage(SocketEventTypes.RequestPublicRequestKey)
-    async onRequestPublicRequestKey(@MessageBody('roomId') roomId: string, @MessageBody("encryptionTypes") encryptionTypes: any[], @ConnectedSocket() client: Socket) {
-        const canUserSendMessage = Boolean(this.getCurrentUserRoom(client));
+    onRequestPublicRequestKey(@MessageBody('roomId') roomId: string, @MessageBody("encryptionTypes") encryptionTypes: any[], @ConnectedSocket() client: Socket) {
+        const currentRoom = this.getCurrentUserRoom(client)
+        const canUserSendMessage = Boolean(currentRoom);
         console.log(`Received RequestPublicRequestKey event to roomId: ${roomId}`)
         if (!canUserSendMessage) {
             throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
         }
 
-        const response = await client.to(roomId)
-            .timeout(5 * SECOND_MS)
-            .emitWithAck(SocketEventTypes.RequestPublicRequestKey, { encryptionTypes });
 
-        console.log("Response from client:", Boolean(response));
-        return response;
+        console.log(currentRoom)
+
+        const clientId = [...currentRoom.receiverIds.values()].at(-1)!
+        console.log("🚀 ~ RoomGateway ~ onRequestPublicRequestKey ~ clientId:", clientId)
+
+
+        this.server.in(roomId).except(client.id)
+            .emit(SocketEventTypes.RequestPublicRequestKey, { encryptionTypes })
+    }
+
+    @SubscribeMessage(SocketEventTypes.SendPublicRequestKey)
+    onRequestPublicSendKey(@MessageBody() data: object, @ConnectedSocket() client: Socket) {
+        const currentRoom = this.getCurrentUserRoom(client)
+        const canUserSendMessage = Boolean(currentRoom);
+        if (!canUserSendMessage) {
+            throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
+        }
+
+        this.server.to(currentRoom.senderId)
+            .emit(SocketEventTypes.SendPublicRequestKey, data)
     }
 
     private getCurrentUserRoom(client: Socket): Room | null {
@@ -112,12 +134,12 @@ export class RoomGateway implements OnModuleInit {
         return this.activeRooms.find((r) => r.senderId === currentId || r.receiverIds.has(currentId)) ?? null;
     }
 
-    private removeCurrentUserRooms(currentId: string) {
+    private removeCurrentSendingUserRooms(currentId: string) {
         const roomsToBeDeleted = this.activeRooms.filter((r) => r.senderId === currentId);
         this.activeRooms = this.activeRooms.filter((r) => r.senderId !== currentId);
         return roomsToBeDeleted;
     }
-    private removeCurrentUserFromRooms(currentId: string) {
+    private removeCurrentReceivingUserFromRooms(currentId: string) {
         const roomsToBeLeavingFrom = [];
         this.activeRooms.forEach((room) => {
             if (room.receiverIds.has(currentId)) {

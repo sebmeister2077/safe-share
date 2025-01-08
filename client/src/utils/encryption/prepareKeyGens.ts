@@ -6,6 +6,7 @@ import { CipherSuite, KemId, KdfId, AeadId } from 'hpke-js'
 import { ntru } from 'ntru'
 import { mceliece } from "mceliece";
 import { $ } from "@builder.io/qwik";
+import { hpkeJsSuite } from "./encryptData";
 
 
 export const prepareKeygens = $(async function <Arr extends EncryptionTypesThatRequireInputs[]>(signal: AbortSignal, encryptionTypes: Arr) {
@@ -26,13 +27,9 @@ export const prepareKeygens = $(async function <Arr extends EncryptionTypesThatR
             }
             // https://www.npmjs.com/package/hpke-js/v/1.2.3
             case EncryptionTypes.hpkeJs: {
-                const suite = new CipherSuite({
-                    kem: KemId.DhkemP256HkdfSha256,
-                    kdf: KdfId.HkdfSha256,
-                    aead: AeadId.Aes128Gcm,
-                })
 
-                promises.push({ type, keys: getPromiseValueOrNull(suite.kem.generateKeyPair()) })
+
+                promises.push({ type, keys: getPromiseValueOrNull(hpkeJsSuite!.kem.generateKeyPair()) })
                 break;
             }
             // https://www.npmjs.com/package/ntru
@@ -62,5 +59,16 @@ export const prepareKeygens = $(async function <Arr extends EncryptionTypesThatR
 
     await Promise.allSettled(promises.map(p => p.keys))
 
-    return promises
+    const results = [];
+    for (let i = 0; i < promises.length; i++) {
+        const promise = promises[i];
+        results.push({
+            type: promise.type,
+            keys: await promise.keys
+        })
+
+    }
+
+    return results
+
 })

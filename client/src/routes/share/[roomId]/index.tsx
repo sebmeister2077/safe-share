@@ -52,8 +52,9 @@ export default component$(() => {
         const apiURL: string = import.meta.env.PUBLIC_API_URL;
         console.log('🚀 ~ apiURL:', apiURL);
         const socket = io(apiURL);
-        console.log('🚀 ~ socket:', socket);
-
+        setTimeout(() => {
+            console.log(socket.id);
+        }, 100);
         const code = nanoid();
         const url = loc.url.href.replace('share', 'receive') + `?code=${code}`;
         const body: CreateRoomDto = { roomId, useOneTimeCodes: false };

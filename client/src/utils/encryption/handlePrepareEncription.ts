@@ -1,5 +1,6 @@
 import { $ } from '@builder.io/qwik';
 import { Socket } from 'socket.io-client';
+import { SECOND_MS } from '~/constants/time';
 import { EncryptionDuration, encryptionDurationMappings } from '~/enums/encryptionDuration';
 import { EncryptionTypes } from '~/enums/encryptionTypes';
 import { SocketEventTypes } from '~/enums/SocketEventTypes';
@@ -32,7 +33,17 @@ export const handlePrepareEncryption = $(async function (signal: AbortSignal, en
         encryptionTypes: Arr,
     ): Promise<GetOutputForTuple<Arr>> {
         console.log("Emmiting socket request public keys event")
-        return socket.emitWithAck(SocketEventTypes.RequestPublicRequestKey, { encryptionTypes, roomId });
+        await socket.emitWithAck(SocketEventTypes.RequestPublicRequestKey, { encryptionTypes, roomId });
+
+        return await new Promise((res, rej) => {
+            const timeout = setTimeout(() => {
+                rej("TIMEOUT");
+            }, 10 * SECOND_MS);
+            socket.once(SocketEventTypes.SendPublicRequestKey, (data) => {
+                clearTimeout(timeout);
+                res(data);
+            })
+        })
     }
 });
 
