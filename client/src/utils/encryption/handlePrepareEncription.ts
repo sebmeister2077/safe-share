@@ -32,18 +32,22 @@ export const handlePrepareEncryption = $(async function (signal: AbortSignal, en
     async function handleRequestPublicKey<T extends EncryptionTypesThatRequireInputs, Arr extends readonly T[]>(
         encryptionTypes: Arr,
     ): Promise<GetOutputForTuple<Arr>> {
-        console.log("Emmiting socket request public keys event")
-        await socket.emitWithAck(SocketEventTypes.RequestPublicRequestKey, { encryptionTypes, roomId });
-
+        // Subscribe before emitting: the receiver may respond before this promise body runs again,
+        // and the backend doesn't ack RequestPublicRequestKey, so emitWithAck would hang forever.
         return await new Promise((res, rej) => {
             const timeout = setTimeout(() => {
+                socket.off(SocketEventTypes.SendPublicRequestKey, onResponse);
                 rej("TIMEOUT");
             }, 10 * SECOND_MS);
-            socket.once(SocketEventTypes.SendPublicRequestKey, (data) => {
+            const onResponse = (data: any) => {
                 clearTimeout(timeout);
                 res(data);
-            })
-        })
+            };
+            socket.once(SocketEventTypes.SendPublicRequestKey, onResponse);
+
+            console.log("Emmiting socket request public keys event")
+            socket.emit(SocketEventTypes.RequestPublicRequestKey, { encryptionTypes, roomId });
+        });
     }
 });
 
@@ -96,17 +100,17 @@ type EncryptionTypesForDuration<Duration extends EncryptionDuration,
 
 export function getCascadingEncryptionTypesForDuration<D extends EncryptionDuration>(duration: D): CascadingTypesForDuration<D> {
     const result: EncryptionTypes[] = [];
+    // Intentional fallthrough: each tier prepends its own algorithms so the final
+    // order is Fast → Medium → High → UltraHigh up to the selected duration.
     switch (duration) {
         case EncryptionDuration.UltraHigh:
-            result.unshift(...encryptionDurationMappings[duration])
+            result.unshift(...encryptionDurationMappings[EncryptionDuration.UltraHigh])
         case EncryptionDuration.High:
-            result.unshift(...encryptionDurationMappings[duration])
-
+            result.unshift(...encryptionDurationMappings[EncryptionDuration.High])
         case EncryptionDuration.Medium:
-            result.unshift(...encryptionDurationMappings[duration])
+            result.unshift(...encryptionDurationMappings[EncryptionDuration.Medium])
         case EncryptionDuration.Fast:
-            result.unshift(...encryptionDurationMappings[duration])
-
+            result.unshift(...encryptionDurationMappings[EncryptionDuration.Fast])
     }
     return result as CascadingTypesForDuration<D>
 }

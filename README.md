@@ -1,83 +1,245 @@
+# Safe File Share
 
-## Requirements
-- The system should be able to simoultaneously implement a few post quantum algorithms to ensure the data is protected by multiple layers even in the future when one of these algorithms may fail
-- The system should have a safety mechanism in place in case one of the post quantum packages behaviour is not correct. This can be easily achieved by testing the connection beforehand by the client/server 
-- The system should allow the user to select how many levels of encryption is wanted.
+A web app for sending sensitive information (text and files) to another person over the internet, **end-to-end encrypted with multiple layered post-quantum cryptographic (PQC) algorithms**.
 
-- Authentication
-- Payments 
-- Save user settings 
-## Nice to have
-- Allow anonymous users? (probably allow it to be a user setting)
-- Ideally the system should only pass data from one client to another
-- Ideally the encryption and decryption should be done on service workers (Idea)
-- Ideally the system should randomize the order of the applied algorithms
-- Don't use all encryption packages from only 1 maintainer 😅
+The goal is resistance against *"harvest now, decrypt later"* attacks: an adversary recording today's traffic in the hope that a future quantum computer (running Shor's algorithm) will break classical RSA/ECC encryption. By layering several independent PQC algorithms, the data stays protected even if one algorithm (or its implementation) is later broken.
 
-## Optional
-- Optionally make the order of the encryption algorithms random
+> Status: **work in progress.** The room/handshake skeleton and the encryption primitives exist, but the end-to-end transfer is being completed. See [Current status](#current-status) and [Roadmap](#roadmap).
 
-## Diagram of the flow
+---
+
+## Table of contents
+- [Why this exists (threat model)](#why-this-exists-threat-model)
+- [How it works](#how-it-works)
+- [Cryptographic design](#cryptographic-design)
+- [Algorithms](#algorithms)
+- [Flow diagram](#flow-diagram)
+- [Tech stack](#tech-stack)
+- [Project structure](#project-structure)
+- [Getting started](#getting-started)
+- [Current status](#current-status)
+- [Roadmap](#roadmap)
+- [Security considerations](#security-considerations)
+
+---
+
+## Why this exists (threat model)
+
+| Concern | Approach |
+| --- | --- |
+| **Harvest-now-decrypt-later** | Encrypt with post-quantum algorithms so recorded traffic stays secret against future quantum attacks. |
+| **A single PQC algorithm/implementation is broken** | Cascade *multiple, independent* algorithms (and avoid relying on a single library maintainer). Breaking the data requires breaking **every** layer. |
+| **A PQC library misbehaves** | Run a self-test round-trip before sending; any algorithm that fails to encrypt/decrypt correctly is disabled automatically. |
+| **The server is compromised or malicious** | The server only brokers the connection (signaling + optional relay). It never holds private keys or plaintext. With the WebRTC path, the ciphertext does not pass through the server at all. |
+| **Eavesdropper on the wire** | Payload is encrypted client-side before it leaves the browser (end-to-end). |
+
+**Out of scope / assumptions:** the integrity of the user's own device and browser, and out-of-band sharing of the room link/code (the link itself should be sent over a trusted channel).
+
+---
+
+## How it works
+
+There are two roles: a **Sender** (shares the secret) and a **Receiver** (collects it). A short-lived **room** connects them.
+
+1. **Sender** opens a share page, which creates a room on the signaling server and produces a room link (optionally protected by a one-time code).
+2. **Sender** delivers the link to the **Receiver** out of band (chat, in person, etc.).
+3. **Receiver** opens the link and joins the room.
+4. The two clients perform a **key exchange**: the receiver generates key pairs for the KEM algorithms and sends only its **public** keys to the sender (private keys never leave the receiver).
+5. **Sender** encrypts the payload through the selected cascade of algorithms and transmits the ciphertext.
+6. **Receiver** decrypts the cascade in reverse and displays / downloads the result.
+
+Transport is **hybrid**:
+- **Preferred:** a peer-to-peer **WebRTC** data channel, so the sensitive ciphertext never touches the server.
+- **Fallback:** if a direct P2P connection cannot be established (e.g. restrictive NAT/firewall), the ciphertext is relayed through the WebSocket server. Because the data is end-to-end encrypted, the relay still cannot read it.
+
+The WebSocket (Socket.IO) server is always used for **signaling**: room lifecycle, access codes, the public-key handshake, and exchanging WebRTC SDP/ICE candidates.
+
+---
+
+## Cryptographic design
+
+A key distinction the design enforces: **confidentiality** (KEM + symmetric cipher) and **authenticity** (signatures) are different jobs.
+
+- **Confidentiality — layered KEMs + AEAD.** Each selected Key Encapsulation Mechanism (Kyber/ML-KEM, NTRU, McEliece, HPKE) produces a shared secret with the receiver. Each secret is used (via Web Crypto `AES-GCM`) to encrypt the payload, and the layers are *cascaded* so an attacker must break every layer. The recommended hardening is to combine the KEM secrets with an HKDF-based **KEM combiner** rather than chaining naively.
+- **Authenticity — one signature.** A single PQC signature scheme (ML-DSA/Dilithium or Falcon) signs the ciphertext so the receiver can verify it came from the sender untampered. *Cascading multiple signatures adds no confidentiality* — only one is needed for authenticity.
+- **User-selectable strength.** The user picks an "encryption duration" tier (Fast → Ultra High). Higher tiers add slower but independent algorithms.
+- **Self-test safety net.** Before a real transfer, each selected algorithm is exercised with a round-trip test; failing algorithms are dropped so a buggy library can never silently corrupt or weaken the transfer.
+
+> Note: the original prototype treated signature schemes (SPHINCS+, Dilithium, Falcon) as if they provided confidentiality. They do not — they provide authenticity. The roadmap separates these roles.
+
+---
+
+## Algorithms
+
+| Algorithm | Family | Role | Standardization | Approx. cost |
+| --- | --- | --- | --- | --- |
+| **CRYSTALS-Kyber** (Kyber1024) | Lattice | KEM (confidentiality) | NIST **ML-KEM** (FIPS 203) | keygen ~20ms, enc/dec fast |
+| **HPKE** (P-256 + HKDF + AES-GCM) | Hybrid | KEM + AEAD | RFC 9180 | very fast |
+| **NTRU** | Lattice | KEM (confidentiality) | NIST round finalist | keygen ~200ms, enc/dec ~20ms |
+| **Classic McEliece** | Code-based | KEM (confidentiality) | NIST candidate | keygen 4–19s (very slow), enc/dec ~200ms |
+| **CRYSTALS-Dilithium** | Lattice | Signature (authenticity) | NIST **ML-DSA** (FIPS 204) | keygen ~3s, sign/verify ~6ms |
+| **superDilithium** | Lattice (hybrid) | Signature | — | keygen ~100ms, sign/verify 2–10ms |
+| **Falcon** | Lattice | Signature | NIST selected (FN-DSA) | keygen/sign/verify ~100ms |
+| **SPHINCS+** | Hash-based | Signature | NIST **SLH-DSA** (FIPS 205) | keygen ~2-3s, sign/verify ~30s (very slow) |
+| **superSPHINCS** | Hash-based (hybrid) | Signature | — | keygen ~3s, sign/verify ~30s (very slow) |
+
+> The slow / single-maintainer schemes (SPHINCS+, superSPHINCS) are intended to sit behind an opt-in "Ultra High" tier. The roadmap consolidates toward the standardized **ML-KEM / ML-DSA** primitives while preserving the multi-layer goal.
+
+---
+
+## Flow diagram
 
 ```mermaid
-    sequenceDiagram
-        participant SourceUser
-        participant Server
-        participant  RecipientUser
-        SourceUser-->Server:Ws Connection
+sequenceDiagram
+    participant Sender
+    participant Server as Signaling Server
+    participant Receiver
 
-        loop PrivateRoomKeyCreation
-            SourceUser->>SourceUser: Use simple key generator
-        end
-        SourceUser->>Server:Connect to Room 
-        SourceUser->>RecipientUser:Send url
-        RecipientUser-->Server:Ws Connection
-        RecipientUser->>Server:Connect to Room
-        Note over SourceUser, RecipientUser: Users connected!
-        SourceUser->>RecipientUser:Choose files, encrypt them, and send to Recipient
+    Sender->>Server: WebSocket connect + CreateRoom
+    Sender-->>Receiver: Share room link (out of band)
+    Receiver->>Server: WebSocket connect + JoinRoom (+ code)
+    Server-->>Sender: UserConnected
+    Note over Sender,Receiver: Both in the room
+
+    Sender->>Server: RequestPublicRequestKey (algorithms)
+    Server->>Receiver: RequestPublicRequestKey
+    Receiver->>Receiver: Generate KEM key pairs (keep private keys)
+    Receiver->>Server: SendPublicRequestKey (public keys only)
+    Server->>Sender: SendPublicRequestKey
+
+    Note over Sender,Receiver: Establish transport
+    Sender->>Server: WebRTC offer / ICE
+    Server->>Receiver: WebRTC offer / ICE
+    Receiver->>Server: WebRTC answer / ICE
+    Server->>Sender: WebRTC answer / ICE
+
+    Sender->>Sender: Cascade-encrypt payload + sign
+    alt WebRTC connected
+        Sender-->>Receiver: Ciphertext over P2P data channel (never touches server)
+    else Fallback
+        Sender->>Server: SendRoom (ciphertext relayed, still E2E encrypted)
+        Server->>Receiver: SendRoom
+    end
+    Receiver->>Receiver: Verify signature + cascade-decrypt
 ```
 
-## Notes
--Cyphertext can be used with the javascript encrypt() method
-https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/encrypt
+---
 
-## Found Algorithms
-```ts
-//symmetric keys
-// key gen 20ms
-//message encrypt&decryption 500ms
-//no custom message
-import { Kyber512 } from 'crystals-kyber-js';
-//This is slow ~ 4-19 seconds to generate keypairs
-// encryption and decryption 200ms
-// NO custom message
-import { mceliece } from 'mceliece';
-//fast keypair generation. 200ms, asymetric
-//encryption & dec ~20ms
-//NO custom message
-import { ntru } from 'ntru';
+## Tech stack
 
-// around 2-3 seconds keygen
-// encryption and decryption 30s (Very slow!!)
-//custom message
-import { sphincs } from 'sphincs';
-//3s keygen
-// encryption and decryption 30s (Very slow!!)
-// custom message
-import { superSphincs } from 'supersphincs';
-//100ms keygen asymetric keys
-// encryption & decryption 2-10 ms
-//custom message
-import { superDilithium } from 'superdilithium';
-//~100ms keygen
-//~100ms encryption & dec
-//custom message
-import { falcon } from 'falcon-crypto';
-//~3s keygen
-//6ms encryption & dec
-//custom message
-import { dilithium } from 'dilithium-crystals';
-//max 8ms keygen
-//0.01ms encryption
-//custom message
-import { AeadId, CipherSuite, KdfId, KemId } from 'hpke-js';```
+- **Client:** [Qwik](https://qwik.dev/) + Qwik City, Vite, Tailwind CSS, `socket.io-client`. PQC libraries: `crystals-kyber-js`, `hpke-js` / `@hpke/core`, `ntru`, `mceliece`, `dilithium-crystals`, `superdilithium`, `falcon-crypto`, `sphincs`, `supersphincs`. Firebase (auth — planned).
+- **Server:** [NestJS](https://nestjs.com/) 11 with `@nestjs/websockets` + `@nestjs/platform-socket.io` (Socket.IO 4). Acts as the signaling/relay broker; rooms are kept in memory.
+
+---
+
+## Project structure
+
+```
+backend/   NestJS signaling server
+  src/
+    gateway/gateway.ts        Socket.IO room gateway (create/join/leave, codes, key handshake, relay)
+    enums/SocketEventTypes.ts WebSocket event names
+    models/Room.d.ts          In-memory room shape
+client/    Qwik web client
+  src/
+    routes/share/[roomId]/    Sender page
+    routes/receive/[roomId]/  Receiver page
+    utils/encryption/         encrypt / decrypt / key generation / handshake
+    enums/                    encryptionTypes, encryptionDuration, SocketEventTypes
+    models/                   Room + TypeScript utility types
+```
+
+---
+
+## Getting started
+
+Prerequisites: Node.js (LTS) and npm.
+
+### 1. Server
+
+```powershell
+cd backend
+npm install
+npm run start:dev   # listens on http://localhost:3000 (or $env:PORT)
+```
+
+### 2. Client
+
+```powershell
+cd client
+npm install
+npm run dev         # Vite dev server
+```
+
+### Environment variables
+
+Client (`client/.env`):
+
+```
+PUBLIC_API_URL=http://localhost:3000          # signaling server URL
+# Firebase (auth, planned)
+PUBLIC_FIREBASE_API_KEY=...
+PUBLIC_FIREBASE_APP_ID=...
+PUBLIC_FIREBASE_AUTH_DOMAIN=...
+PUBLIC_FIREBASE_PROJECT_ID=...
+PUBLIC_FIREBASE_STORAGE_BUCKET=...
+PUBLIC_FIREBASE_MESSAGING_SENDER_ID=...
+PUBLIC_FIREBASE_MEASUREMENT_ID=...
+```
+
+Server (`backend/.env`):
+
+```
+PORT=3000
+CLIENT_URL=http://localhost:5173             # used to lock down CORS (planned)
+```
+
+---
+
+## Current status
+
+**Implemented**
+- Room lifecycle over Socket.IO: create, join, leave, disconnect cleanup.
+- Access-code generation with expiry (one-time-code support scaffolded).
+- Public-key handshake events (`RequestPublicRequestKey` / `SendPublicRequestKey`).
+- Per-algorithm encrypt/decrypt primitives and a cascading `encryptMultipleTimes` / `dencryptMultipleData` pipeline.
+- "Encryption duration" tiers mapping to algorithm cascades.
+
+**Unfinished / known issues**
+- The sender encrypts but did not emit the ciphertext; the receiver had no handler to receive/decrypt it. (Being wired up.)
+- The receiver was sending its **private** keys to the sender — it must keep them locally and send only public keys.
+- The signaling relay only targeted the most-recently-joined receiver.
+- Signature vs. encryption roles are conflated (see [Cryptographic design](#cryptographic-design)).
+- No WebRTC transport yet (relay only).
+- File sending UI not built (text only so far).
+- CORS hardcoded to `*`; access-code validation commented out.
+- Firebase is initialized but unused; no persistence (rooms are in-memory).
+
+---
+
+## Roadmap
+
+**Phase 1 — Finish the MVP (relay transport)**
+Wire the sender to actually transmit the ciphertext; add the receiver decrypt handler; have the receiver retain private keys and share only public keys; fix server-side receiver targeting; define a serializable wire payload.
+
+**Phase 2 — Correct & consolidate crypto**
+Separate KEM-cascade confidentiality (combined via HKDF) from a single PQC signature for authenticity; consolidate toward standardized ML-KEM / ML-DSA; gate slow schemes behind "Ultra High"; add the pre-send self-test; move heavy crypto into a Web/Service Worker.
+
+**Phase 3 — WebRTC hybrid transport**
+Use the gateway for SDP/ICE signaling; transfer over an `RTCDataChannel`; fall back to the WebSocket relay automatically; add file chunking + reassembly.
+
+**Phase 4 — Hardening**
+Enforce one-time codes; CORS from `CLIENT_URL`; timeouts, aborts, and error UX; file picker with progress and size limits.
+
+**Phase 5 — Accounts (deferred)**
+Firebase authentication, payments, saved user settings, anonymous-user toggle.
+
+---
+
+## Security considerations
+
+- **NAT traversal:** pure peer-to-peer fails behind symmetric NATs. A public **STUN** server enables most direct connections; a **TURN** server (e.g. coturn) would be needed for the hardest cases, otherwise the encrypted relay fallback is used.
+- **KEM combiner:** when combining multiple KEM secrets, use an HKDF-based combiner rather than XOR/naive chaining.
+- **Large files:** the WebSocket relay buffers data in memory; large transfers should prefer the WebRTC path, with the relay capped to small payloads.
+- **This project has not been independently audited.** Do not rely on it for high-stakes secrets yet.
+

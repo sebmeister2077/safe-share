@@ -7,4 +7,7 @@ export enum SocketEventTypes {
     CreateRoomCode = 'create-room-code',
     RequestPublicRequestKey = 'request-public-request-key',
     SendPublicRequestKey = 'send-public-request-key',
+    WebRtcOffer = 'webrtc-offer',
+    WebRtcAnswer = 'webrtc-answer',
+    WebRtcIceCandidate = 'webrtc-ice-candidate',
 }

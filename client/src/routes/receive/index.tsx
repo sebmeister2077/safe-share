@@ -14,7 +14,7 @@ export default component$(() => {
                     const roomId = formData.get('roomId');
                     if (!roomId) return;
 
-                    nav(`shared/${roomId}`);
+                    nav(`receive/${roomId}`);
                 }}
             >
                 <input type="text" name="roomId" />

@@ -7,9 +7,8 @@ import { SocketEventTypes } from '~/enums/SocketEventTypes';
 import { CreateRoomDto } from '~/models/Room';
 
 export default component$(() => {
-    const loc = useLocation();
     const roomId = nanoid();
-    const newUrl = loc.url.origin + '/share/' + roomId;
+    const newUrl = '/share/' + roomId;
 
     return (
         <header class={styles.header}>

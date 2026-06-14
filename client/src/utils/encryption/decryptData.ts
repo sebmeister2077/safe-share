@@ -1,57 +1,65 @@
 import { EncryptionTypes } from '~/enums/encryptionTypes';
-import { sphincs } from 'sphincs';
 import { type MakeConditionalType } from '~/models/UtilityTypes';
-import { superSphincs } from 'supersphincs';
-import { superDilithium } from 'superdilithium';
-import { falcon } from 'falcon-crypto';
-import { dilithium } from 'dilithium-crystals';
-import { SUBTLE_ENCRYPTION_ALGORITHM, hpkeJsSuite } from './encryptData';
-import { ntru } from 'ntru';
-import { Kyber1024 } from 'crystals-kyber-js';
-import { mceliece } from 'mceliece';
+import { SUBTLE_ENCRYPTION_ALGORITHM } from './encryptData';
 import { $ } from '@builder.io/qwik';
+import {
+    getDilithium,
+    getFalcon,
+    getHpkeSuite,
+    getKyber1024,
+    getMceliece,
+    getNtru,
+    getSphincs,
+    getSuperDilithium,
+    getSuperSphincs,
+} from './cryptoLazy';
 
 type ExtraData =
     | MakeConditionalType<
-          { publicKey: Uint8Array },
-          | EncryptionTypes.sphincs
-          | EncryptionTypes.supersphincs
-          | EncryptionTypes.superdilithium
-          | EncryptionTypes.falcon
-          | EncryptionTypes.dilithiumCrystals
-      >
+        { publicKey: Uint8Array },
+        | EncryptionTypes.sphincs
+        | EncryptionTypes.supersphincs
+        | EncryptionTypes.superdilithium
+        | EncryptionTypes.falcon
+        | EncryptionTypes.dilithiumCrystals
+    >
     | MakeConditionalType<{ privateKey: CryptoKey; enc: Uint8Array }, EncryptionTypes.hpkeJs>
     | MakeConditionalType<
-          { privateKey: Uint8Array; cypherText: Uint8Array; iv: Uint8Array },
-          EncryptionTypes.ntru | EncryptionTypes.crystalsKyber | EncryptionTypes.mceliece
-      >;
+        { privateKey: Uint8Array; cypherText: Uint8Array; iv: Uint8Array },
+        EncryptionTypes.ntru | EncryptionTypes.crystalsKyber | EncryptionTypes.mceliece
+    >;
 export const decryptData = $(async function (data: Uint8Array, opts: ExtraData): Promise<Uint8Array | null> {
     try {
         switch (opts.type) {
             case EncryptionTypes.sphincs: {
                 const { publicKey } = opts;
+                const sphincs = await getSphincs();
                 return await sphincs.open(data, publicKey);
             }
             case EncryptionTypes.supersphincs: {
                 const { publicKey } = opts;
+                const superSphincs = await getSuperSphincs();
                 return await superSphincs.open(data, publicKey);
             }
             case EncryptionTypes.superdilithium: {
                 const { publicKey } = opts;
+                const superDilithium = await getSuperDilithium();
                 return await superDilithium.open(data, publicKey);
             }
             case EncryptionTypes.falcon: {
                 const { publicKey } = opts;
+                const falcon = await getFalcon();
                 return await falcon.open(data, publicKey);
             }
             case EncryptionTypes.dilithiumCrystals: {
                 const { publicKey } = opts;
+                const dilithium = await getDilithium();
                 return await dilithium.open(data, publicKey);
             }
             case EncryptionTypes.hpkeJs: {
                 const { privateKey, enc } = opts;
-                if (!hpkeJsSuite) return null;
-                const receiver = await hpkeJsSuite.createRecipientContext({
+                const suite = await getHpkeSuite();
+                const receiver = await suite.createRecipientContext({
                     recipientKey: privateKey,
                     enc,
                 });
@@ -62,41 +70,44 @@ export const decryptData = $(async function (data: Uint8Array, opts: ExtraData):
             //Code based encryptions
             case EncryptionTypes.ntru: {
                 const { privateKey, cypherText, iv } = opts;
+                const ntru = await getNtru();
                 const secret = await ntru.decrypt(cypherText, privateKey);
 
                 const algorithm: Parameters<typeof crypto.subtle.encrypt>[0] = {
                     name: SUBTLE_ENCRYPTION_ALGORITHM,
-                    iv,
+                    iv: iv as BufferSource,
                 };
-                const key = await crypto.subtle.importKey('raw', secret, algorithm, false, ['decrypt']);
-                const encryptedData = await crypto.subtle.decrypt(algorithm, key, data);
+                const key = await crypto.subtle.importKey('raw', secret as BufferSource, algorithm, false, ['decrypt']);
+                const encryptedData = await crypto.subtle.decrypt(algorithm, key, data as BufferSource);
 
                 return new Uint8Array(encryptedData);
             }
             case EncryptionTypes.mceliece: {
                 const { privateKey, cypherText, iv } = opts;
+                const mceliece = await getMceliece();
                 const secret = await mceliece.decrypt(cypherText, privateKey);
 
                 const algorithm: Parameters<typeof crypto.subtle.encrypt>[0] = {
                     name: SUBTLE_ENCRYPTION_ALGORITHM,
-                    iv,
+                    iv: iv as BufferSource,
                 };
-                const key = await crypto.subtle.importKey('raw', secret, algorithm, false, ['decrypt']);
-                const encryptedData = await crypto.subtle.decrypt(algorithm, key, data);
+                const key = await crypto.subtle.importKey('raw', secret as BufferSource, algorithm, false, ['decrypt']);
+                const encryptedData = await crypto.subtle.decrypt(algorithm, key, data as BufferSource);
 
                 return new Uint8Array(encryptedData);
             }
             case EncryptionTypes.crystalsKyber: {
                 const { privateKey, cypherText, iv } = opts;
+                const Kyber1024 = await getKyber1024();
                 const recipient = new Kyber1024();
                 const secret = await recipient.decap(cypherText, privateKey);
 
                 const algorithm: Parameters<typeof crypto.subtle.encrypt>[0] = {
                     name: SUBTLE_ENCRYPTION_ALGORITHM,
-                    iv,
+                    iv: iv as BufferSource,
                 };
-                const key = await crypto.subtle.importKey('raw', secret, algorithm, false, ['decrypt']);
-                const encryptedData = await crypto.subtle.decrypt(algorithm, key, data);
+                const key = await crypto.subtle.importKey('raw', secret as BufferSource, algorithm, false, ['decrypt']);
+                const encryptedData = await crypto.subtle.decrypt(algorithm, key, data as BufferSource);
 
                 return new Uint8Array(encryptedData);
             }

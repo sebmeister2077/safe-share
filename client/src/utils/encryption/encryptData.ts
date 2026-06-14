@@ -1,15 +1,17 @@
 import { EncryptionTypes } from '~/enums/encryptionTypes';
-import { sphincs } from 'sphincs';
 import { type PickFromConditionalType, type MakeConditionalType } from '~/models/UtilityTypes';
-import { superSphincs } from 'supersphincs';
-import { superDilithium } from 'superdilithium';
-import { falcon } from 'falcon-crypto';
-import { dilithium } from 'dilithium-crystals';
-import { AeadId, CipherSuite, KdfId, KemId } from 'hpke-js';
-import { ntru } from 'ntru';
-import { Kyber1024 } from 'crystals-kyber-js';
-import { mceliece } from 'mceliece';
-import { $, noSerialize } from '@builder.io/qwik';
+import { $ } from '@builder.io/qwik';
+import {
+    getDilithium,
+    getFalcon,
+    getHpkeSuite,
+    getKyber1024,
+    getMceliece,
+    getNtru,
+    getSphincs,
+    getSuperDilithium,
+    getSuperSphincs,
+} from './cryptoLazy';
 
 export type EncryptionOutput = {
     encryptedData: Uint8Array;
@@ -66,34 +68,39 @@ export const encryptData = $(async function <Type extends EncryptionTypes>(
     switch (opts.type) {
         //Message type encryptions
         case EncryptionTypes.sphincs: {
+            const sphincs = await getSphincs();
             const { privateKey, publicKey } = await sphincs.keyPair();
             const encryptedData = await sphincs.sign(data, privateKey);
             return { encryptedData, publicKey, type: opts.type };
         }
         case EncryptionTypes.supersphincs: {
+            const superSphincs = await getSuperSphincs();
             const { privateKey, publicKey } = await superSphincs.keyPair();
             const encryptedData = await superSphincs.sign(data, privateKey);
             return { encryptedData, publicKey, type: opts.type };
         }
         case EncryptionTypes.superdilithium: {
+            const superDilithium = await getSuperDilithium();
             const { privateKey, publicKey } = await superDilithium.keyPair();
             const encryptedData = await superDilithium.sign(data, privateKey);
             return { encryptedData, publicKey, type: opts.type };
         }
         case EncryptionTypes.falcon: {
+            const falcon = await getFalcon();
             const { privateKey, publicKey } = await falcon.keyPair();
             const encryptedData = await falcon.sign(data, privateKey);
             return { encryptedData, publicKey, type: opts.type };
         }
         case EncryptionTypes.dilithiumCrystals: {
+            const dilithium = await getDilithium();
             const { privateKey, publicKey } = await dilithium.keyPair();
             const encryptedData = await dilithium.sign(data, privateKey);
             return { encryptedData, publicKey, type: opts.type };
         }
         case EncryptionTypes.hpkeJs: {
             const { recipientPublicKey } = opts as PickFromConditionalType<EncryptDataInput, EncryptionTypes.hpkeJs>;
-            if (!hpkeJsSuite) return null;
-            const sender = await hpkeJsSuite.createSenderContext({
+            const suite = await getHpkeSuite();
+            const sender = await suite.createSenderContext({
                 recipientPublicKey: recipientPublicKey,
             });
             const buffer = await sender.seal(data);
@@ -104,6 +111,7 @@ export const encryptData = $(async function <Type extends EncryptionTypes>(
         //Code based encryptions
         case EncryptionTypes.ntru: {
             const { recipientPublicKey } = opts as PickFromConditionalType<EncryptDataInput, EncryptionTypes.ntru>;
+            const ntru = await getNtru();
             const { cyphertext: cypherText, secret } = await ntru.encrypt(recipientPublicKey);
 
             const iv = crypto.getRandomValues(new Uint8Array(24));
@@ -112,13 +120,14 @@ export const encryptData = $(async function <Type extends EncryptionTypes>(
                 iv,
                 length: 256, // Key length in bits (modify according to your needs)
             };
-            const key = await crypto.subtle.importKey('raw', secret, algorithm, false, ['encrypt']);
-            const encryptedData = await crypto.subtle.encrypt(algorithm, key, data);
+            const key = await crypto.subtle.importKey('raw', secret as BufferSource, algorithm, false, ['encrypt']);
+            const encryptedData = await crypto.subtle.encrypt(algorithm, key, data as BufferSource);
 
             return { encryptedData: new Uint8Array(encryptedData), type: opts.type, cypherText, iv };
         }
         case EncryptionTypes.mceliece: {
             const { recipientPublicKey } = opts as PickFromConditionalType<EncryptDataInput, EncryptionTypes.mceliece>;
+            const mceliece = await getMceliece();
             const { cyphertext: cypherText, secret } = await mceliece.encrypt(recipientPublicKey);
 
             const iv = crypto.getRandomValues(new Uint8Array(24));
@@ -127,13 +136,14 @@ export const encryptData = $(async function <Type extends EncryptionTypes>(
                 iv,
                 length: 256, // Key length in bits (modify according to your needs)
             };
-            const key = await crypto.subtle.importKey('raw', secret, algorithm, false, ['encrypt']);
-            const encryptedData = await crypto.subtle.encrypt(algorithm, key, data);
+            const key = await crypto.subtle.importKey('raw', secret as BufferSource, algorithm, false, ['encrypt']);
+            const encryptedData = await crypto.subtle.encrypt(algorithm, key, data as BufferSource);
 
             return { encryptedData: new Uint8Array(encryptedData), type: opts.type, cypherText, iv };
         }
         case EncryptionTypes.crystalsKyber: {
             const { recipientPublicKey } = opts as PickFromConditionalType<EncryptDataInput, EncryptionTypes.crystalsKyber>;
+            const Kyber1024 = await getKyber1024();
             const sender = new Kyber1024();
             const [cypherText, secret] = await sender.encap(recipientPublicKey);
 
@@ -143,8 +153,8 @@ export const encryptData = $(async function <Type extends EncryptionTypes>(
                 iv,
                 length: 256, // Key length in bits (modify according to your needs)
             };
-            const key = await crypto.subtle.importKey('raw', secret, algorithm, false, ['encrypt']);
-            const encryptedData = await crypto.subtle.encrypt(algorithm, key, data);
+            const key = await crypto.subtle.importKey('raw', secret as BufferSource, algorithm, false, ['encrypt']);
+            const encryptedData = await crypto.subtle.encrypt(algorithm, key, data as BufferSource);
             return { encryptedData: new Uint8Array(encryptedData), type: opts.type, cypherText, iv };
         }
         default:
@@ -173,13 +183,7 @@ export const encryptMultipleTimes = async function <Options extends readonly ({ 
 };
 
 export const SUBTLE_ENCRYPTION_ALGORITHM = 'AES-GCM';
-export const hpkeJsSuite = noSerialize(
-    new CipherSuite({
-        kem: KemId.DhkemP256HkdfSha256,
-        kdf: KdfId.HkdfSha256,
-        aead: AeadId.Aes128Gcm,
-    }),
-);
+export { getHpkeSuite };
 
 export const encodeText = $(function (message: string): Uint8Array {
     const encoder = new TextEncoder();

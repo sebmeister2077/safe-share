@@ -11,11 +11,12 @@ import {
 } from '@builder.io/qwik';
 import { Form, useLocation } from '@builder.io/qwik-city';
 import { type Socket, io } from 'socket.io-client';
-import toastr from 'toastr';
+import { notifyError, notifySuccess } from '~/utils/notify';
 import { EncryptionTypes, getTextForEncriptionType } from '~/enums/encryptionTypes';
 import styles from './styles.css?inline';
 import { SocketEventTypes } from '~/enums/SocketEventTypes';
 import { encryptData, EncryptDataInput, encryptMultipleTimes } from '~/utils/encryption/encryptData';
+import { getHpkeSuite } from '~/utils/encryption/cryptoLazy';
 import { decryptData } from '~/utils/encryption/decryptData';
 import { nanoid } from 'nanoid';
 import RadioInput from '~/components/inputs/RadioInput';
@@ -36,12 +37,17 @@ import {
 } from '~/utils/encryption/handlePrepareEncription';
 import { MINUTE_MS } from '~/constants/time';
 import { encodeData } from '~/utils/encryption/encodeData';
+import { serializePayload } from '~/utils/transport/payload';
+import { createSenderPeer } from '~/utils/transport/webrtc';
 
 const encryptions = Object.values(EncryptionTypes).filter(Number.isInteger) as EncryptionTypes[];
 export default component$(() => {
     useStylesScoped$(styles);
     const loc = useLocation();
-    const socketStore = useStore<{ socket: NoSerialize<Socket> | null }>({ socket: null });
+    const socketStore = useStore<{ socket: NoSerialize<Socket> | null; channel: NoSerialize<RTCDataChannel> | null }>({
+        socket: null,
+        channel: null,
+    });
     const { roomId } = loc.params;
 
     useVisibleTask$(({ track, cleanup }) => {
@@ -49,7 +55,7 @@ export default component$(() => {
         cleanup(() => {
             socket.emit(SocketEventTypes.LeaveRoom);
         });
-        const apiURL: string = import.meta.env.PUBLIC_API_URL;
+        const apiURL: string = import.meta.env.PUBLIC_API_URL || 'http://localhost:3000';
         console.log('🚀 ~ apiURL:', apiURL);
         const socket = io(apiURL);
         setTimeout(() => {
@@ -66,6 +72,10 @@ export default component$(() => {
 
         socket.on(SocketEventTypes.UserConnected, function (otherId) {
             console.log(`another user connected  otherId:${otherId}  myId:${socket.id}`);
+            // A receiver joined: try to set up a direct peer-to-peer channel so the
+            // ciphertext never has to pass through the server.
+            const { channel } = createSenderPeer(socket, roomId);
+            socketStore.channel = noSerialize(channel);
         });
 
         // console.log('testing encryption...');
@@ -94,54 +104,70 @@ export default component$(() => {
         if (!(target instanceof HTMLFormElement) || !socketStore.socket) return;
         console.log('clicked on sending contents');
         const formData = new FormData(target);
-        const data = Object.fromEntries(formData.entries()) as unknown as { encryptionDuration: EncryptionDuration; text: string };
-        const { encryptionDuration, text } = data;
+        const data = Object.fromEntries(formData.entries()) as unknown as { encryptionDuration: string; text: string };
+        const { text } = data;
+        // FormData values are strings; the cascading switch compares numerically.
+        const encryptionDuration = Number(data.encryptionDuration) as EncryptionDuration;
         if (!text || !encryptionDuration) return;
 
         // encryption types which require a pulic key to sign the data
         handlePrepareEncryption(AbortSignal.timeout(1 * MINUTE_MS), encryptionDuration, socketStore.socket, roomId).then(
             async (encryptionInputs) => {
+                const publicKeyBundles = encryptionInputs as unknown as { type: EncryptionTypes; publicKey: Uint8Array }[];
                 const encodedData = encodeData(text);
 
                 const orderedEncryptionTypes = getCascadingEncryptionTypesForDuration(encryptionDuration);
 
-                const encryptedData = encryptMultipleTimes(
-                    encodedData,
-                    orderedEncryptionTypes.map((type) => {
-                        if (!encryptionsThatRequireInput.includes(type as any))
-                            return {
-                                type,
-                            } as EncryptDataInput;
+                const encryptionOptions = await Promise.all(
+                    orderedEncryptionTypes.map(async (type) => {
+                        if (!encryptionsThatRequireInput.includes(type as any)) {
+                            return { type } as EncryptDataInput;
+                        }
 
-                        const input = encryptionInputs.find((input) => input.type == type);
-                        if (!input) throw Error('Input data was not found while encrypting');
+                        const input = publicKeyBundles.find((bundle) => bundle.type === type);
+                        if (!input) throw new Error('Public key was not found while encrypting');
+
                         let recipientPublicKey: CryptoKey | Uint8Array | null = null;
-
-                        switch (input.type) {
+                        switch (type) {
                             case EncryptionTypes.hpkeJs:
+                                recipientPublicKey = await (
+                                    await getHpkeSuite()
+                                ).kem.deserializePublicKey(new Uint8Array(input.publicKey).buffer as ArrayBuffer);
                                 break;
                             case EncryptionTypes.crystalsKyber:
                             case EncryptionTypes.ntru:
-                                recipientPublicKey = input.keys.publicKey;
-                                break;
                             case EncryptionTypes.mceliece:
-                                recipientPublicKey = (input.keys as KeygenResultObject).publicKey;
+                                recipientPublicKey = new Uint8Array(input.publicKey);
                                 break;
                         }
                         if (!recipientPublicKey) throw new Error('Public key is null while encrypting');
-                        return {
-                            type,
-                            recipientPublicKey,
-                        } as EncryptDataInput;
+                        return { type, recipientPublicKey } as EncryptDataInput;
                     }),
                 );
-                console.log('🚀 ~ encryptedData:', encryptedData);
+
+                const result = await encryptMultipleTimes(encodedData, encryptionOptions);
+                if (!result || !socketStore.socket) {
+                    notifyError('Encryption failed');
+                    return;
+                }
+
+                const serialized = serializePayload({
+                    encryptedData: result.encryptedData,
+                    layers: result.otherReturned as unknown as any[],
+                });
+
+                const channel = socketStore.channel;
+                if (channel && channel.readyState === 'open') {
+                    // Preferred path: peer-to-peer, the server never sees the ciphertext.
+                    channel.send(serialized);
+                    notifySuccess('Encrypted contents sent (peer-to-peer)');
+                } else {
+                    // Fallback: relay through the server (still end-to-end encrypted).
+                    socketStore.socket.emit(SocketEventTypes.SendRoom, { roomId, data: serialized });
+                    notifySuccess('Encrypted contents sent (relay)');
+                }
             },
         );
-
-        // encrypt text using selected options
-
-        //socketStore.socket.emitWithAck(SocketEventTypes.SendRoom);
     });
 
     const handleCopyRoomClick$ = $(() => {
@@ -151,7 +177,7 @@ export default component$(() => {
 
         socketStore.socket?.emit(SocketEventTypes.CreateRoomCode, body);
         navigator.clipboard.writeText(url).then(() => {
-            toastr.success('Copied to clipboard');
+            notifySuccess('Copied to clipboard');
         });
     });
 

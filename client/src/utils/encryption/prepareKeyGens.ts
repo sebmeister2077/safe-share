@@ -1,24 +1,21 @@
 import { EncryptionTypes } from "~/enums/encryptionTypes";
 import { encryptionsThatRequireInput, EncryptionTypesThatRequireInputs } from "./handlePrepareEncription";
 import { ArrayValues } from "~/models/UtilityTypes";
-import { Kyber1024 } from 'crystals-kyber-js'
-import { CipherSuite, KemId, KdfId, AeadId } from 'hpke-js'
-import { ntru } from 'ntru'
-import { mceliece } from "mceliece";
 import { $ } from "@builder.io/qwik";
-import { hpkeJsSuite } from "./encryptData";
+import { getHpkeSuite, getKyber1024, getMceliece, getNtru } from "./cryptoLazy";
 
 
 export const prepareKeygens = $(async function <Arr extends EncryptionTypesThatRequireInputs[]>(signal: AbortSignal, encryptionTypes: Arr) {
     const promises: { type: EncryptionTypesThatRequireInputs, keys: Promise<any> }[] = []
-    encryptionTypes.forEach(type => {
+    for (const type of encryptionTypes) {
 
         switch (type) {
             // https://www.npmjs.com/package/crystals-kyber-js
             case EncryptionTypes.crystalsKyber: {
+                const Kyber1024 = await getKyber1024();
                 const recipient = new Kyber1024();
                 promises.push({
-                    type, keys: getPromiseValueOrNull(recipient.generateKeyPair().then((arr) => ({
+                    type, keys: getPromiseValueOrNull(recipient.generateKeyPair().then((arr: any) => ({
                         "publicKey": arr[0],
                         "privateKey": arr[1]
                     })))
@@ -27,27 +24,28 @@ export const prepareKeygens = $(async function <Arr extends EncryptionTypesThatR
             }
             // https://www.npmjs.com/package/hpke-js/v/1.2.3
             case EncryptionTypes.hpkeJs: {
-
-
-                promises.push({ type, keys: getPromiseValueOrNull(hpkeJsSuite!.kem.generateKeyPair()) })
+                const suite = await getHpkeSuite();
+                promises.push({ type, keys: getPromiseValueOrNull(suite.kem.generateKeyPair()) })
                 break;
             }
             // https://www.npmjs.com/package/ntru
             case EncryptionTypes.ntru: {
+                const ntru = await getNtru();
                 promises.push({ type, keys: getPromiseValueOrNull(ntru.keyPair()) })
                 break;
             }
             // https://www.npmjs.com/package/mceliece
             case EncryptionTypes.mceliece: {
+                const mceliece = await getMceliece();
                 promises.push({ type, keys: getPromiseValueOrNull(mceliece.keyPair()) })
                 break;
             }
 
             default:
-                return;
+                continue;
         }
 
-    })
+    }
 
     function getPromiseValueOrNull<Val>(p: Promise<Val>): Promise<Val | null> {
         return new Promise((resolve, reject) =>

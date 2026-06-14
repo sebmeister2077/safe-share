@@ -8,7 +8,7 @@ import { Room } from 'src/models/Room';
 @WebSocketGateway({
     cors: {
         allowedHeaders: ['Access-Control-Allow-Origin'],
-        origin: '*', //process.env.CLIENT_URL,
+        origin: process.env.CLIENT_URL || '*',
     },
 })
 export class RoomGateway implements OnModuleInit {
@@ -109,10 +109,6 @@ export class RoomGateway implements OnModuleInit {
 
         console.log(currentRoom)
 
-        const clientId = [...currentRoom.receiverIds.values()].at(-1)!
-        console.log("🚀 ~ RoomGateway ~ onRequestPublicRequestKey ~ clientId:", clientId)
-
-
         this.server.in(roomId).except(client.id)
             .emit(SocketEventTypes.RequestPublicRequestKey, { encryptionTypes })
     }
@@ -127,6 +123,25 @@ export class RoomGateway implements OnModuleInit {
 
         this.server.to(currentRoom.senderId)
             .emit(SocketEventTypes.SendPublicRequestKey, data)
+    }
+
+    // --- WebRTC signaling relay (server only brokers; payload stays peer-to-peer) ---
+    @SubscribeMessage(SocketEventTypes.WebRtcOffer)
+    onWebRtcOffer(@MessageBody('roomId') roomId: string, @MessageBody('offer') offer: unknown, @ConnectedSocket() client: Socket) {
+        if (!this.getCurrentUserRoom(client)) throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
+        this.server.in(roomId).except(client.id).emit(SocketEventTypes.WebRtcOffer, { offer });
+    }
+
+    @SubscribeMessage(SocketEventTypes.WebRtcAnswer)
+    onWebRtcAnswer(@MessageBody('roomId') roomId: string, @MessageBody('answer') answer: unknown, @ConnectedSocket() client: Socket) {
+        if (!this.getCurrentUserRoom(client)) throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
+        this.server.in(roomId).except(client.id).emit(SocketEventTypes.WebRtcAnswer, { answer });
+    }
+
+    @SubscribeMessage(SocketEventTypes.WebRtcIceCandidate)
+    onWebRtcIceCandidate(@MessageBody('roomId') roomId: string, @MessageBody('candidate') candidate: unknown, @ConnectedSocket() client: Socket) {
+        if (!this.getCurrentUserRoom(client)) throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
+        this.server.in(roomId).except(client.id).emit(SocketEventTypes.WebRtcIceCandidate, { candidate });
     }
 
     private getCurrentUserRoom(client: Socket): Room | null {
