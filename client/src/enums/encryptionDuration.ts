@@ -8,9 +8,34 @@ export enum EncryptionDuration {
     UltraHigh = 4
 }
 
-// Rough wall-clock estimates per duration tier on a modern laptop. They sum
-// the keygen + encrypt + decrypt costs of every algorithm cascaded for the
-// tier (see the inline benchmarks under encryptionDurationMappings below).
+// Per-algorithm sender-side cost (keygen + encrypt/sign) in ms on a typical
+// laptop. Used to weight the progress bar so each cascade step bumps the bar
+// proportionally to the time it actually takes, not just 1/N.
+// Values are deliberately rough — they sum to the tier estimates surfaced in
+// the UI, see encryptionDurationEstimates.
+export const algorithmSenderCostMs: Record<EncryptionTypes, number> = {
+    [EncryptionTypes.superdilithium]: 110,
+    [EncryptionTypes.hpkeJs]: 10,
+    [EncryptionTypes.falcon]: 200,
+    [EncryptionTypes.ntru]: 30,
+    [EncryptionTypes.crystalsKyber]: 270,
+    [EncryptionTypes.dilithiumCrystals]: 3000,
+    [EncryptionTypes.mceliece]: 200,      // sender encrypt only; receiver keygen is the slow part (4–19 s)
+    [EncryptionTypes.sphincs]: 32000,
+    [EncryptionTypes.supersphincs]: 32000,
+};
+
+// Cost paid before the cascade starts: the receiver has to generate keypairs
+// for every KEM in the tier and ship public keys back. Dominated by McEliece
+// on High and above.
+export const receiverKeygenCostMs: Record<EncryptionDuration, number> = {
+    [EncryptionDuration.Fast]: 350,
+    [EncryptionDuration.Medium]: 350,
+    [EncryptionDuration.High]: 8000,
+    [EncryptionDuration.UltraHigh]: 8000,
+};
+
+// Rough per-tier wall-clock estimates surfaced in the picker.
 export const encryptionDurationEstimates: Record<EncryptionDuration, string> = {
     [EncryptionDuration.Fast]: "~1 sec",
     [EncryptionDuration.Medium]: "~3-5 sec",
@@ -64,3 +89,32 @@ export const encryptionDurationMappings = {
     // > 20s — adds SPHINCS+ and SuperSPHINCS — keygen 2-3s, enc/dec ~30s each
     [EncryptionDuration.UltraHigh]: [EncryptionTypes.sphincs, EncryptionTypes.supersphincs] as const,
 } satisfies Record<EncryptionDuration, EncryptionTypes[]>;
+
+/**
+ * Estimate total wall-clock for an encrypt-and-send round given the tier and
+ * the message size. Most of the cost is keygen + per-block crypto; payload size
+ * adds a small linear factor (rough rule of thumb: ~5 ms per KB).
+ */
+export function estimateEncryptionDurationMs(duration: EncryptionDuration, contentBytes: number): number {
+    const tiers: EncryptionDuration[] = [
+        EncryptionDuration.Fast,
+        EncryptionDuration.Medium,
+        EncryptionDuration.High,
+        EncryptionDuration.UltraHigh,
+    ];
+    let cascadeCost = 0;
+    for (const tier of tiers) {
+        if (tier > duration) break;
+        for (const type of encryptionDurationMappings[tier]) {
+            cascadeCost += algorithmSenderCostMs[type];
+        }
+    }
+    const sizeFactor = Math.max(0, contentBytes - 256) * 0.005; // ~5 ms / KB above 256 B
+    return Math.round(receiverKeygenCostMs[duration] + cascadeCost + sizeFactor);
+}
+
+export function formatDurationMs(ms: number): string {
+    if (ms < 1500) return `~${Math.max(1, Math.round(ms / 100) / 10)} sec`;
+    if (ms < 60_000) return `~${Math.round(ms / 1000)} sec`;
+    return `~${Math.round(ms / 6000) / 10} min`;
+}

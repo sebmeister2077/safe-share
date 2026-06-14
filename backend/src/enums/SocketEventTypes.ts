@@ -4,6 +4,8 @@ export enum SocketEventTypes {
     SendRoom = 'send-room',
     CreateRoom = 'create-room',
     UserConnected = 'user-connected',
+    UserDisconnected = 'user-disconnected',
+    RoomState = 'room-state',
     CreateRoomCode = 'create-room-code',
     RequestPublicRequestKey = 'request-public-request-key',
     SendPublicRequestKey = 'send-public-request-key',

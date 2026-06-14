@@ -9,10 +9,10 @@ import {
     useStylesScoped$,
     type QwikSubmitEvent,
 } from '@builder.io/qwik';
-import { Form, useLocation } from '@builder.io/qwik-city';
+import { useLocation } from '@builder.io/qwik-city';
 import { type Socket, io } from 'socket.io-client';
 import { notifyError, notifySuccess } from '~/utils/notify';
-import { EncryptionTypes } from '~/enums/encryptionTypes';
+import { EncryptionTypes, getTextForEncriptionType } from '~/enums/encryptionTypes';
 import styles from './styles.css?inline';
 import { SocketEventTypes } from '~/enums/SocketEventTypes';
 import { type EncryptDataInput, encryptMultipleTimes } from '~/utils/encryption/encryptData';
@@ -21,7 +21,15 @@ import { nanoid } from 'nanoid';
 import { CreateRoomDto } from '~/models/Room';
 import Button from '~/components/button';
 import SelectInput from '~/components/inputs/SelectInput';
-import { EncryptionDuration, encryptionDurationsList, encryptionDurationEstimates } from '~/enums/encryptionDuration';
+import {
+    EncryptionDuration,
+    encryptionDurationsList,
+    encryptionDurationEstimates,
+    estimateEncryptionDurationMs,
+    formatDurationMs,
+    algorithmSenderCostMs,
+    receiverKeygenCostMs,
+} from '~/enums/encryptionDuration';
 import TextAreaInput from '~/components/inputs/TextAreaInput';
 import {
     handlePrepareEncryption,
@@ -34,6 +42,7 @@ import { fingerprintForPublicKey, packForWire, type SignerKeys } from '~/utils/t
 import { createSenderPeer } from '~/utils/transport/webrtc';
 
 type PeerStatus = 'waiting' | 'connecting' | 'p2p-ready' | 'relay';
+type RoomStatePayload = { participantCount: number; hasSender: boolean; receiverCount: number };
 
 export default component$(() => {
     useStylesScoped$(styles);
@@ -42,23 +51,25 @@ export default component$(() => {
         socket: null,
         channel: null,
     });
-    // Sender's signing identity. Generated on mount so it's ready by the time the
-    // user copies the URL or sends the payload. The fingerprint travels in the
-    // room URL out of band, which is what makes the signature an actual MITM
-    // defence rather than a self-signed rubber stamp.
+    // Sender's signing identity. Generated on mount so it's ready by the time
+    // the user copies the URL or sends the payload. The fingerprint travels in
+    // the room URL out of band — that's what upgrades the signature from a
+    // self-signed rubber stamp to actual MITM defence.
     const signerStore = useStore<{ keys: NoSerialize<SignerKeys> | null }>({ keys: null });
     const fingerprint = useSignal<string>('');
     const signingEnabled = useSignal<boolean>(true);
     const peerStatus = useSignal<PeerStatus>('waiting');
+    const receiverCount = useSignal<number>(0);
     const isEncrypting = useSignal<boolean>(false);
     const selectedDuration = useSignal<EncryptionDuration>(EncryptionDuration.Fast);
     const shareCode = useSignal<string>('');
+    const messageText = useSignal<string>('');
     const { roomId } = loc.params;
+
+    const progress = useStore({ pct: 0, phase: '' as string, detail: '' as string });
 
     useVisibleTask$(({ track, cleanup }) => {
         track(() => roomId);
-        // Generate a stable share code once per room load so the URL stays the
-        // same as long as the page is open.
         shareCode.value = nanoid();
         const apiURL: string = import.meta.env.PUBLIC_API_URL || 'http://localhost:3000';
         const socket = io(apiURL);
@@ -72,8 +83,8 @@ export default component$(() => {
         socket.emit(SocketEventTypes.JoinRoom, { roomId: loc.params.roomId });
         socketStore.socket = noSerialize(socket);
 
-        // Eagerly generate the Dilithium signing keypair (~3s) so the user isn't
-        // waiting on it when they click Send.
+        // Eagerly generate the Dilithium signing keypair (~3 s) so the user
+        // isn't waiting on it when they click Send.
         (async () => {
             const dilithium = await getDilithium();
             const keys = (await dilithium.keyPair()) as SignerKeys;
@@ -81,28 +92,32 @@ export default component$(() => {
             fingerprint.value = await fingerprintForPublicKey(keys.publicKey);
         })();
 
+        socket.on(SocketEventTypes.RoomState, (state: RoomStatePayload) => {
+            receiverCount.value = state.receiverCount;
+        });
+
         socket.on(SocketEventTypes.UserConnected, function () {
             peerStatus.value = 'connecting';
-            // A receiver joined: try to set up a direct peer-to-peer channel so the
-            // ciphertext never has to pass through the server.
             const { channel } = createSenderPeer(socket, roomId, () => {
                 peerStatus.value = 'p2p-ready';
             });
             socketStore.channel = noSerialize(channel);
-            // If the data channel never opens (hostile NAT, etc.), fall back to
-            // marking the relay as the active transport.
+            // Hostile NAT fallback: if the data channel never opens, mark relay
+            // as the active transport. The actual transport pick at send time
+            // still prefers the channel if it eventually opens.
             setTimeout(() => {
                 if (peerStatus.value === 'connecting') peerStatus.value = 'relay';
-            }, 8000);
+            }, 12000);
         });
-    });
 
-    const buildShareUrl = $(() => {
-        let url = loc.url.href.replace('share', 'receive') + `?code=${shareCode.value}`;
-        if (signingEnabled.value && fingerprint.value) {
-            url += `&fp=${encodeURIComponent(fingerprint.value)}`;
-        }
-        return url;
+        socket.on(SocketEventTypes.UserDisconnected, ({ role }: { id: string; role: 'sender' | 'receiver' }) => {
+            if (role === 'receiver') {
+                notifyError('Receiver left the room');
+                peerStatus.value = 'waiting';
+                socketStore.channel?.close?.();
+                socketStore.channel = noSerialize(undefined as unknown as RTCDataChannel);
+            }
+        });
     });
 
     const handleSendContentsSubmit$ = $(async ({ target }: QwikSubmitEvent) => {
@@ -111,41 +126,55 @@ export default component$(() => {
         const formData = new FormData(target);
         const data = Object.fromEntries(formData.entries()) as unknown as { encryptionDuration: string; text: string };
         const { text } = data;
-        // FormData values are strings; the cascading switch compares numerically.
         const encryptionDuration = Number(data.encryptionDuration) as EncryptionDuration;
         if (!text) {
             notifyError('Write something to send first');
             return;
         }
         if (!encryptionDuration) return;
-
         if (peerStatus.value === 'waiting') {
             notifyError('No receiver has joined the room yet');
             return;
         }
 
+        // Build the weighted milestone table for the progress bar. Each entry
+        // is the cumulative cost (ms) up to and including that phase, mapped
+        // to a 0–99 % bar fill. We reserve the final 1 % for the actual send.
+        const orderedEncryptionTypes = getCascadingEncryptionTypesForDuration(encryptionDuration);
+        const prepCost = receiverKeygenCostMs[encryptionDuration];
+        const stepCosts = orderedEncryptionTypes.map((t) => algorithmSenderCostMs[t]);
+        const signingCost = signingEnabled.value ? 60 : 0;
+        const sendingCost = 50;
+        const totalCost = prepCost + stepCosts.reduce((a, b) => a + b, 0) + signingCost + sendingCost;
+        const toPct = (acc: number) => Math.min(99, (acc / totalCost) * 99);
+
         isEncrypting.value = true;
+        progress.pct = 1;
+        progress.phase = 'Asking receiver for public keys…';
+        const kemCount = orderedEncryptionTypes.filter((t) => encryptionsThatRequireInput.includes(t as any)).length;
+        progress.detail = `Receiver generates ${kemCount} keypair${kemCount === 1 ? '' : 's'}`;
+        let cumulative = 0;
+
         try {
             const encryptionInputs = await handlePrepareEncryption(
-                AbortSignal.timeout(1 * MINUTE_MS),
+                AbortSignal.timeout(2 * MINUTE_MS),
                 encryptionDuration,
                 socketStore.socket,
                 roomId,
             );
+            cumulative += prepCost;
+            progress.pct = toPct(cumulative);
+
             const publicKeyBundles = encryptionInputs as unknown as { type: EncryptionTypes; publicKey: Uint8Array }[];
             const encodedData = encodeData(text);
-
-            const orderedEncryptionTypes = getCascadingEncryptionTypesForDuration(encryptionDuration);
 
             const encryptionOptions = await Promise.all(
                 orderedEncryptionTypes.map(async (type) => {
                     if (!encryptionsThatRequireInput.includes(type as any)) {
                         return { type } as EncryptDataInput;
                     }
-
                     const input = publicKeyBundles.find((bundle) => bundle.type === type);
                     if (!input) throw new Error('Public key was not found while encrypting');
-
                     let recipientPublicKey: CryptoKey | Uint8Array | null = null;
                     switch (type) {
                         case EncryptionTypes.hpkeJs:
@@ -164,12 +193,22 @@ export default component$(() => {
                 }),
             );
 
-            const result = await encryptMultipleTimes(encodedData, encryptionOptions);
+            const result = await encryptMultipleTimes(encodedData, encryptionOptions, ({ index, total, type, phase }) => {
+                if (phase === 'before') {
+                    progress.phase = `Layer ${index + 1} of ${total}: ${getTextForEncriptionType(type)}`;
+                    progress.detail = 'Encrypting…';
+                } else {
+                    cumulative += algorithmSenderCostMs[type];
+                    progress.pct = toPct(cumulative);
+                }
+            });
             if (!result || !socketStore.socket) {
                 notifyError('Encryption failed');
                 return;
             }
 
+            progress.phase = 'Signing payload';
+            progress.detail = signingEnabled.value ? 'Dilithium signature' : 'Skipped (signing disabled)';
             const signer = signingEnabled.value ? (signerStore.keys ?? null) : null;
             if (signingEnabled.value && !signer) {
                 notifyError('Signing keypair is not ready yet');
@@ -182,25 +221,46 @@ export default component$(() => {
                 },
                 signer,
             );
+            cumulative += signingCost;
+            progress.pct = toPct(cumulative);
 
+            progress.phase = 'Sending';
             const channel = socketStore.channel;
             if (channel && channel.readyState === 'open') {
                 channel.send(serialized);
+                progress.detail = 'Direct peer-to-peer';
                 notifySuccess('Encrypted contents sent (peer-to-peer)');
             } else {
                 socketStore.socket.emit(SocketEventTypes.SendRoom, { roomId, data: serialized });
+                progress.detail = 'Server relay';
                 notifySuccess('Encrypted contents sent (relay)');
             }
+            cumulative += sendingCost;
+            progress.pct = 100;
+            progress.phase = 'Sent';
+            progress.detail = 'The receiver is decrypting now';
         } catch (err) {
             console.error(err);
             notifyError('Failed to send: ' + (err instanceof Error ? err.message : 'unknown error'));
+            progress.phase = 'Failed';
+            progress.detail = err instanceof Error ? err.message : 'Unknown error';
         } finally {
             isEncrypting.value = false;
+            // Keep the bar visible briefly so the user can see "Sent", then reset.
+            setTimeout(() => {
+                if (!isEncrypting.value && progress.pct === 100) {
+                    progress.pct = 0;
+                    progress.phase = '';
+                    progress.detail = '';
+                }
+            }, 4000);
         }
     });
 
     const handleCopyRoomClick$ = $(async () => {
-        const url = await buildShareUrl();
+        const url = `${loc.url.href.replace('share', 'receive')}?code=${shareCode.value}${
+            signingEnabled.value && fingerprint.value ? `&fp=${encodeURIComponent(fingerprint.value)}` : ''
+        }`;
         const body: CreateRoomDto = { roomId, useOneTimeCodes: false };
         socketStore.socket?.emit(SocketEventTypes.CreateRoomCode, body);
         try {
@@ -222,57 +282,80 @@ export default component$(() => {
     });
 
     const statusLabel: Record<PeerStatus, string> = {
-        waiting: 'Waiting for receiver to open the link…',
-        connecting: 'Receiver joined — establishing direct connection…',
-        'p2p-ready': 'Direct peer-to-peer ready (server never sees the ciphertext)',
-        relay: 'Relay fallback active (still end-to-end encrypted)',
+        waiting: 'Waiting for receiver to open the link',
+        connecting: 'Receiver joined — establishing direct connection',
+        'p2p-ready': 'Direct peer-to-peer ready',
+        relay: 'Relay fallback (still end-to-end encrypted)',
     };
     const statusDot: Record<PeerStatus, string> = {
-        waiting: 'bg-yellow-400',
-        connecting: 'bg-blue-400 animate-pulse',
-        'p2p-ready': 'bg-green-400',
-        relay: 'bg-orange-400',
+        waiting: 'dot dot--warn',
+        connecting: 'dot dot--info dot--pulse',
+        'p2p-ready': 'dot dot--ok',
+        relay: 'dot dot--orange',
     };
 
     const sendDisabled = isEncrypting.value || peerStatus.value === 'waiting' || (signingEnabled.value && !fingerprint.value);
-    const estimate = encryptionDurationEstimates[selectedDuration.value];
+
+    const contentBytes = new TextEncoder().encode(messageText.value || '').length;
+    const estimatedMs = estimateEncryptionDurationMs(selectedDuration.value, contentBytes);
+    const baselineEstimate = encryptionDurationEstimates[selectedDuration.value];
+
+    const shareUrl = `${loc.url.href.replace('share', 'receive')}?code=${shareCode.value}${
+        signingEnabled.value && fingerprint.value ? `&fp=${encodeURIComponent(fingerprint.value)}` : ''
+    }`;
 
     return (
-        <div class="mx-auto flex max-w-2xl flex-col gap-6 p-6 text-white sm:p-8">
-            <header class="flex flex-col gap-1">
-                <h1 class="text-2xl font-semibold">Share a secret</h1>
-                <p class="text-sm opacity-70">
-                    Everything is encrypted in your browser before it leaves. Send the link below to the recipient over a channel you trust.
-                </p>
+        <div class="page">
+            <header class="page__header">
+                <h1>Share a secret</h1>
+                <p>Everything is encrypted in your browser before it leaves. Send the link below over a channel you trust.</p>
             </header>
 
-            <section class="flex items-center gap-2 rounded-lg bg-white/5 px-4 py-3 text-sm">
-                <span class={`inline-block h-2.5 w-2.5 rounded-full ${statusDot[peerStatus.value]}`} aria-hidden="true" />
-                <span>{statusLabel[peerStatus.value]}</span>
+            <section class="surface card-row">
+                <div class="row">
+                    <span class={statusDot[peerStatus.value]} aria-hidden="true" />
+                    <span>{statusLabel[peerStatus.value]}</span>
+                </div>
+                <div class="badge">
+                    {receiverCount.value === 0
+                        ? 'No receivers'
+                        : receiverCount.value === 1
+                          ? '1 receiver in room'
+                          : `${receiverCount.value} receivers in room`}
+                </div>
             </section>
 
-            <section class="flex flex-col gap-2">
-                <label for="share-link" class="text-sm font-medium">
+            <section class="surface stack">
+                <label for="share-link" class="label">
                     Share link
                 </label>
-                <div class="flex flex-col gap-2 sm:flex-row">
-                    <input
-                        id="share-link"
-                        readOnly
-                        value={`${loc.url.href.replace('share', 'receive')}?code=${shareCode.value}${
-                            signingEnabled.value && fingerprint.value ? `&fp=${encodeURIComponent(fingerprint.value)}` : ''
-                        }`}
-                        class="flex-1 truncate rounded border border-white/15 bg-[#1f2937] px-3 py-2 font-mono text-sm"
-                        onFocus$={(_, el) => el.select()}
-                    />
+                <div class="link-row">
+                    <input id="share-link" readOnly value={shareUrl} class="link-input" onFocus$={(_, el) => el.select()} />
                     <Button onClick$={handleCopyRoomClick$} variant="secondary">
                         Copy link
                     </Button>
                 </div>
+                <p class="hint">
+                    {signingEnabled.value
+                        ? 'The fingerprint is baked into the URL so the recipient can refuse a tampered transfer.'
+                        : 'Signing is off — the recipient will accept any sender on this room id.'}
+                </p>
             </section>
 
-            <form preventdefault:submit class="flex flex-col gap-5" onSubmit$={handleSendContentsSubmit$}>
-                <TextAreaInput name="text" label="Secret text" defaultValue="" />
+            <form preventdefault:submit class="surface stack" onSubmit$={handleSendContentsSubmit$}>
+                <TextAreaInput
+                    name="text"
+                    label="Secret text"
+                    defaultValue=""
+                    onInput$={$((_: Event, el: HTMLTextAreaElement) => (messageText.value = el.value))}
+                />
+                <div class="meta-row">
+                    <span>{contentBytes.toLocaleString()} bytes</span>
+                    <span>
+                        Estimate: <span class="mono">{formatDurationMs(estimatedMs)}</span>
+                        <span class="muted"> (tier baseline {baselineEstimate})</span>
+                    </span>
+                </div>
 
                 <SelectInput
                     name="encryptionDuration"
@@ -285,49 +368,51 @@ export default component$(() => {
                         selectedDuration.value = Number(target.value) as EncryptionDuration;
                     })}
                 />
-                <p class="text-xs opacity-60">
-                    Estimated time on a modern laptop: <span class="font-mono">{estimate}</span>. Higher tiers cascade additional algorithms
-                    — slower, but each layer must be broken independently.
-                </p>
 
-                <label class="flex items-start gap-2 text-sm">
-                    <input
-                        class="mt-1"
-                        type="checkbox"
-                        checked={signingEnabled.value}
-                        onChange$={(_, el) => (signingEnabled.value = el.checked)}
-                    />
+                <label class="check">
+                    <input type="checkbox" checked={signingEnabled.value} onChange$={(_, el) => (signingEnabled.value = el.checked)} />
                     <span>
-                        <span class="font-medium">Sign transfers (recommended)</span>
-                        <span class="block opacity-70">
+                        <strong>Sign transfers (recommended)</strong>
+                        <span class="check-desc">
                             Adds a Dilithium signature pinned to this room URL — protects against an active man-in-the-middle.
                         </span>
                     </span>
                 </label>
 
                 {signingEnabled.value && (
-                    <div class="flex flex-wrap items-center gap-2 rounded bg-white/5 p-3 text-xs">
-                        <span class="opacity-70">Signing key fingerprint:</span>
-                        <code class="break-all font-mono">{fingerprint.value || 'generating…'}</code>
+                    <div class="fp-row">
+                        <span class="muted">Signing key fingerprint:</span>
+                        <code class="mono break">{fingerprint.value || 'generating…'}</code>
                         {fingerprint.value && (
-                            <button
-                                type="button"
-                                onClick$={handleCopyFingerprintClick$}
-                                class="ml-auto rounded border border-white/15 px-2 py-1 text-xs hover:bg-white/10"
-                            >
+                            <button type="button" onClick$={handleCopyFingerprintClick$} class="chip">
                                 Copy
                             </button>
                         )}
                     </div>
                 )}
 
-                <div class="flex flex-wrap items-center gap-3">
+                {(isEncrypting.value || progress.pct > 0) && (
+                    <div class="progress">
+                        <div class="progress__head">
+                            <span class="progress__label">{progress.phase || 'Working…'}</span>
+                            <span class="progress__pct mono">{Math.round(progress.pct)}%</span>
+                        </div>
+                        <div class="progress__track">
+                            <div class="progress__fill" style={{ width: `${progress.pct}%` }} />
+                        </div>
+                        {progress.detail && <p class="progress__detail">{progress.detail}</p>}
+                    </div>
+                )}
+
+                <div class="row gap">
                     <Button type="submit" disabled={sendDisabled}>
                         {isEncrypting.value ? 'Encrypting & sending…' : 'Send Contents'}
                     </Button>
-                    {isEncrypting.value && <span class="text-xs opacity-70">This can take {estimate} — please keep the tab open.</span>}
                     {!isEncrypting.value && peerStatus.value === 'waiting' && (
-                        <span class="text-xs opacity-70">Send is disabled until the receiver joins.</span>
+                        <span class="muted small">Send is disabled until the receiver joins.</span>
+                    )}
+                    {!isEncrypting.value && peerStatus.value !== 'waiting' && (
+                        <span class="muted small">Estimated time for current message: {formatDurationMs(estimatedMs)}</span>
                     )}
                 </div>
             </form>

@@ -3,35 +3,87 @@
     align-items: center;
     justify-content: space-between;
     padding: 14px 28px;
+    background: rgba(10, 14, 26, 0.7);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border-soft);
+    position: sticky;
+    top: 0;
+    z-index: 50;
 }
 
-.header ul {
+.brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    color: var(--text-primary) !important;
+    font-weight: 600;
+    font-size: 1.1rem;
+    text-decoration: none;
+}
+
+.brandIcon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    background: linear-gradient(135deg, var(--accent), var(--teal));
+    color: #0a0e1a;
+    font-size: 1.1rem;
+    font-weight: 700;
+}
+
+.brandText {
+    letter-spacing: 0.02em;
+}
+
+.header nav ul {
     display: flex;
-    gap: 12px;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
 }
 
 .header li {
     margin: 0;
     padding: 0;
-    font-size: 1.25rem;
 }
 
 .header li a {
-    font-size: 1.45rem;
-    color: white;
     display: inline-block;
-    padding: 0;
+    padding: 8px 14px;
+    border-radius: 8px;
+    color: var(--text-secondary);
+    font-size: 0.95rem;
+    font-weight: 500;
     text-decoration: none;
-    transition: color 0.4s;
-    will-change: color;
+    transition: color 0.15s, background-color 0.15s;
 }
 
 .header li a:hover {
-    color: var(--qwik-light-blue);
+    color: var(--text-primary);
+    background-color: rgba(255, 255, 255, 0.06);
+}
+
+.header li a.active {
+    color: var(--text-primary);
+    background-color: var(--accent-soft);
 }
 
 @media (max-width: 500px) {
-    .header li {
+    .header {
+        padding: 12px 16px;
+    }
+
+    .brandText {
         display: none;
+    }
+
+    .header li a {
+        padding: 6px 10px;
+        font-size: 0.9rem;
     }
 }

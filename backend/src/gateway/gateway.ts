@@ -21,11 +21,17 @@ export class RoomGateway implements OnModuleInit {
             const currentId = socket.id;
             console.log(`Someone connected ${currentId}`)
             socket.on('disconnect', (reason) => {
-                console.log(`Someone connected ${currentId}`)
-                this.removeCurrentReceivingUserFromRooms(currentId)
+                console.log(`Someone disconnected ${currentId}`)
+                const receivingRoomIds = this.removeCurrentReceivingUserFromRooms(currentId);
+                receivingRoomIds.forEach((roomId) => {
+                    this.server.to(roomId).emit(SocketEventTypes.UserDisconnected, { id: currentId, role: 'receiver' });
+                    this.broadcastRoomState(roomId);
+                });
                 const roomsToBeClosed = this.removeCurrentSendingUserRooms(currentId);
+                roomsToBeClosed.forEach((room) => {
+                    this.server.to(room.id).emit(SocketEventTypes.UserDisconnected, { id: currentId, role: 'sender' });
+                });
                 socket.to(roomsToBeClosed.map((room) => room.id)).emit(SocketEventTypes.LeaveRoom);
-
             });
         });
     }
@@ -44,6 +50,7 @@ export class RoomGateway implements OnModuleInit {
         if (clientId !== room.senderId)
             room.receiverIds.add(clientId)
         this.server.to(roomId).except(clientId).emit(SocketEventTypes.UserConnected, client.id);
+        this.broadcastRoomState(roomId);
         console.log('join RoomId ', roomId);
     }
     @SubscribeMessage(SocketEventTypes.CreateRoomCode)
@@ -61,8 +68,10 @@ export class RoomGateway implements OnModuleInit {
     @SubscribeMessage(SocketEventTypes.LeaveRoom)
     onLeaveRoom(@ConnectedSocket() client: Socket) {
         const leavingRooms = this.removeCurrentReceivingUserFromRooms(client.id);
-        leavingRooms.forEach((r) => {
-            client.leave(r.id);
+        leavingRooms.forEach((roomId) => {
+            client.leave(roomId);
+            this.server.to(roomId).emit(SocketEventTypes.UserDisconnected, { id: client.id, role: 'receiver' });
+            this.broadcastRoomState(roomId);
         });
     }
 
@@ -167,5 +176,26 @@ export class RoomGateway implements OnModuleInit {
 
     private getRoomById(roomId: string) {
         return this.activeRooms.find((r) => r.id === roomId);
+    }
+
+    private broadcastRoomState(roomId: string) {
+        const room = this.getRoomById(roomId);
+        if (!room) {
+            // Room is gone (sender left and rooms were cleaned). Tell whoever is still in
+            // the channel so they can render an "abandoned" state.
+            this.server.to(roomId).emit(SocketEventTypes.RoomState, {
+                participantCount: 0,
+                hasSender: false,
+                receiverCount: 0,
+            });
+            return;
+        }
+        const senderConnected = this.server.sockets.sockets.has(room.senderId);
+        const receiverCount = room.receiverIds.size;
+        this.server.to(roomId).emit(SocketEventTypes.RoomState, {
+            participantCount: (senderConnected ? 1 : 0) + receiverCount,
+            hasSender: senderConnected,
+            receiverCount,
+        });
     }
 }

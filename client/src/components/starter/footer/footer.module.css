@@ -1,15 +1,26 @@
 .footer {
-    position: sticky;
-    top: 100%;
+    border-top: 1px solid var(--border-soft);
+    padding: 18px 28px;
+    margin-top: 48px;
+    background: rgba(10, 14, 26, 0.4);
+}
+
+.container {
+    max-width: 960px;
+    margin: 0 auto;
+    text-align: center;
 }
 
 .anchor {
-    color: white !important;
-    display: block;
+    color: var(--text-muted) !important;
+    display: inline-block;
     font-size: 0.8rem;
-    text-align: center;
     text-decoration: none;
     line-height: 1.5;
+}
+
+.anchor:hover {
+    color: var(--text-secondary) !important;
 }
 
 .anchor span:not(.spacer) {
@@ -18,11 +29,15 @@
 
 .spacer {
     display: none;
-    padding: 0 15px;
+    padding: 0 12px;
 }
 
 @media screen and (min-width: 768px) {
     .anchor span {
+        display: inline !important;
+    }
+
+    .spacer {
         display: inline !important;
     }
 }

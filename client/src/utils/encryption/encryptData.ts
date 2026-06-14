@@ -165,6 +165,7 @@ export const encryptData = $(async function <Type extends EncryptionTypes>(
 export const encryptMultipleTimes = async function <Options extends readonly ({ type: EncryptionTypes } & EncryptDataInput)[]>(
     data: Uint8Array,
     encryptionOptions: Options,
+    onStep?: (info: { index: number; total: number; type: EncryptionTypes; phase: 'before' | 'after' }) => void,
 ): Promise<{
     encryptedData: Uint8Array;
     otherReturned: ExtractMultipleEncryptionOutput<Options>;
@@ -172,12 +173,16 @@ export const encryptMultipleTimes = async function <Options extends readonly ({ 
     if (encryptionOptions.length === 0) return null;
     let encrypted = data;
     const extraData: Omit<EncryptionOutput, 'encryptedData'>[] = [];
-    for (const option of encryptionOptions) {
+    const total = encryptionOptions.length;
+    for (let index = 0; index < encryptionOptions.length; index++) {
+        const option = encryptionOptions[index];
+        onStep?.({ index, total, type: option.type, phase: 'before' });
         const result = await encryptData(encrypted, option);
         if (result == null) return null;
         const { encryptedData, ...other } = result;
         encrypted = encryptedData;
         extraData.push(other);
+        onStep?.({ index, total, type: option.type, phase: 'after' });
     }
     return { encryptedData: encrypted, otherReturned: extraData as any };
 };

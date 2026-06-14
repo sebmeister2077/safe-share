@@ -2,19 +2,22 @@ label {
     display: inline-flex;
     flex-direction: column;
     gap: 6px;
+    color: var(--text-secondary);
+    font-size: 0.9rem;
 }
 
 input {
-    padding: 8px 12px;
-    background-color: #1f2937;
-    color: #f9fafb;
-    border: 1px solid rgba(255, 255, 255, 0.15);
-    border-radius: 6px;
+    padding: 10px 12px;
+    background-color: var(--bg-raised);
+    color: var(--text-primary);
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
     outline: none;
     min-width: min(320px, 80vw);
+    transition: border-color 0.15s, box-shadow 0.15s;
 }
 
 input:focus {
-    border-color: #38bdf8;
-    box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.25);
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
 }
