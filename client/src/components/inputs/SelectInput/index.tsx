@@ -4,35 +4,52 @@ import styles from './index.css?inline';
 export type SelectValue<Id extends string | number = string> = {
     id: Id;
     name: string;
+    /** Optional secondary text. Rendered next to the select for the active option. */
+    description?: string;
 };
 type Props<Id extends string | number = string> = {
     values: SelectValue<Id>[];
     name: string;
     label?: string;
     multiple?: boolean;
+    defaultValue?: Id;
     onChange$?: QRL<(e: QwikChangeEvent<HTMLSelectElement>) => void>;
 };
 export default component$(<Id extends string | number = string>({ name, label = name
         .at(0)
-        ?.toLowerCase() + name.slice(1), values, multiple, onChange$ }: Props<Id>) => {
+        ?.toLowerCase() + name.slice(1), values, multiple, defaultValue, onChange$ }: Props<Id>) => {
     const id = useId();
     useStylesScoped$(styles);
-    // const selectedValue = useSignal<null | Id>(null);
+    const selected = useSignal<Id | undefined>(defaultValue ?? values[0]?.id);
+    const activeDescription = values.find((v) => v.id === selected.value)?.description;
+
+    const handleChange$ = $((e: QwikChangeEvent<HTMLSelectElement>) => {
+        const raw = e.target.value;
+        // Preserve numeric ids (the union allows numbers).
+        const next = (typeof values[0]?.id === 'number' ? Number(raw) : raw) as Id;
+        selected.value = next;
+        if (onChange$) onChange$(e);
+    });
 
     return (
-        <label for={id}>
+        <label for={id} class="flex flex-col gap-1">
             <span>{label}</span>
-            <select name={name} id={id} multiple={multiple} onChange$={onChange$} style={{ backgroundColor: '#1f2937' }}>
+            <select
+                name={name}
+                id={id}
+                multiple={multiple}
+                onChange$={handleChange$}
+                value={selected.value as string | number | undefined}
+                class="rounded px-2 py-1"
+                style={{ backgroundColor: '#1f2937' }}
+            >
                 {values.map((val) => (
-                    <option
-                        key={val.id}
-                        value={val.id}
-                        // selected={val.id == selectedValue.value}
-                    >
+                    <option key={val.id} value={val.id}>
                         {val.name}
                     </option>
                 ))}
             </select>
+            {activeDescription && <span class="text-sm opacity-70">{activeDescription}</span>}
         </label>
     );
 });

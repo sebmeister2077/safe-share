@@ -1,16 +1,44 @@
 .button {
     background-color: #38bdf8;
+    color: #0b1220;
+    font-weight: 600;
     padding: 12px 24px;
     width: max-content;
-    border-radius: 2000px;
-    will-change: background-color;
-    transition: background-color 0.3s;
-    -webkit-border-radius: 2000px;
-    -moz-border-radius: 2000px;
-    -ms-border-radius: 2000px;
-    -o-border-radius: 2000px;
+    border: none;
+    border-radius: 9999px;
+    cursor: pointer;
+    transition: background-color 0.2s, color 0.2s, opacity 0.2s, transform 0.05s;
 }
 
-.button:hover {
+.button:hover:not(:disabled) {
     background-color: #0ea5e9;
+}
+
+.button:active:not(:disabled) {
+    transform: translateY(1px);
+}
+
+.button:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+}
+
+.button--secondary {
+    background-color: rgba(255, 255, 255, 0.1);
+    color: #f9fafb;
+}
+
+.button--secondary:hover:not(:disabled) {
+    background-color: rgba(255, 255, 255, 0.18);
+}
+
+.button--ghost {
+    background-color: transparent;
+    color: #f9fafb;
+    padding: 8px 14px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.button--ghost:hover:not(:disabled) {
+    background-color: rgba(255, 255, 255, 0.08);
 }

@@ -1,4 +1,11 @@
 label {
     display: inline-flex;
-    gap: 14px;
+    flex-direction: column;
+    gap: 6px;
+}
+
+select {
+    color: #f9fafb;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    min-width: min(320px, 80vw);
 }

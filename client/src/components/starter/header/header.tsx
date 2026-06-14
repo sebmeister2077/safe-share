@@ -1,10 +1,7 @@
-import { component$, useVisibleTask$ } from '@builder.io/qwik';
+import { component$ } from '@builder.io/qwik';
 import styles from './header.module.css';
-import { Link, useLocation, useNavigate } from '@builder.io/qwik-city';
+import { Link } from '@builder.io/qwik-city';
 import { nanoid } from 'nanoid';
-import { io } from 'socket.io-client';
-import { SocketEventTypes } from '~/enums/SocketEventTypes';
-import { CreateRoomDto } from '~/models/Room';
 
 export default component$(() => {
     const roomId = nanoid();
@@ -13,9 +10,9 @@ export default component$(() => {
     return (
         <header class={styles.header}>
             <ul>
-                {/* <li>
+                <li>
                     <Link href="/">Home</Link>
-                </li> */}
+                </li>
                 <li>
                     <Link href={newUrl}>Share</Link>
                 </li>

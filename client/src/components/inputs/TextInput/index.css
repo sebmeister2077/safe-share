@@ -1,12 +1,20 @@
 label {
     display: inline-flex;
-    gap: 14px;
+    flex-direction: column;
+    gap: 6px;
 }
 
 input {
-    padding-inline: 8px;
+    padding: 8px 12px;
     background-color: #1f2937;
-    outline-width: 1px;
-    outline-style: auto;
-    outline-color: -webkit-focus-ring-color;
+    color: #f9fafb;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: 6px;
+    outline: none;
+    min-width: min(320px, 80vw);
+}
+
+input:focus {
+    border-color: #38bdf8;
+    box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.25);
 }
