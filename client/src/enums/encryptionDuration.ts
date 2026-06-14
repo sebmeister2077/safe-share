@@ -11,8 +11,8 @@ export enum EncryptionDuration {
 // Per-algorithm sender-side cost (keygen + encrypt/sign) in ms on a typical
 // laptop. Used to weight the progress bar so each cascade step bumps the bar
 // proportionally to the time it actually takes, not just 1/N.
-// Values are deliberately rough — they sum to the tier estimates surfaced in
-// the UI, see encryptionDurationEstimates.
+// Numbers come from a Node WASM benchmark on an i7-9750H × ~2 to approximate
+// browser cold-start; see /memories/repo/perf-notes if rerun.
 export const algorithmSenderCostMs: Record<EncryptionTypes, number> = {
     [EncryptionTypes.superdilithium]: 110,
     [EncryptionTypes.hpkeJs]: 10,
@@ -21,26 +21,28 @@ export const algorithmSenderCostMs: Record<EncryptionTypes, number> = {
     [EncryptionTypes.crystalsKyber]: 270,
     [EncryptionTypes.dilithiumCrystals]: 3000,
     [EncryptionTypes.mceliece]: 200,      // sender encrypt only; receiver keygen is the slow part (4–19 s)
-    [EncryptionTypes.sphincs]: 32000,
-    [EncryptionTypes.supersphincs]: 32000,
+    [EncryptionTypes.sphincs]: 14000,     // measured 6–7 s sign in Node WASM; ~12–15 s in-browser cold
+    [EncryptionTypes.supersphincs]: 14000, // same SPHINCS+ cost + negligible Ed25519/SHA-512 wrap
 };
 
 // Cost paid before the cascade starts: the receiver has to generate keypairs
 // for every KEM in the tier and ship public keys back. Dominated by McEliece
-// on High and above.
+// on High and above. UltraHigh adds SPHINCS+/SuperSPHINCS, which are signature
+// schemes run on the SENDER — the receiver does not generate extra keys for
+// those, so UltraHigh receiver cost equals High.
 export const receiverKeygenCostMs: Record<EncryptionDuration, number> = {
-    [EncryptionDuration.Fast]: 350,
-    [EncryptionDuration.Medium]: 350,
-    [EncryptionDuration.High]: 8000,
-    [EncryptionDuration.UltraHigh]: 8000,
+    [EncryptionDuration.Fast]: 4350,
+    [EncryptionDuration.Medium]: 6350,
+    [EncryptionDuration.High]: 24000,
+    [EncryptionDuration.UltraHigh]: 24000,
 };
 
 // Rough per-tier wall-clock estimates surfaced in the picker.
 export const encryptionDurationEstimates: Record<EncryptionDuration, string> = {
-    [EncryptionDuration.Fast]: "~1 sec",
-    [EncryptionDuration.Medium]: "~3-5 sec",
-    [EncryptionDuration.High]: "~10-25 sec",
-    [EncryptionDuration.UltraHigh]: "~60-90 sec",
+    [EncryptionDuration.Fast]: "~4 sec",
+    [EncryptionDuration.Medium]: "~4-8 sec",
+    [EncryptionDuration.High]: "~16-40 sec",
+    [EncryptionDuration.UltraHigh]: "~50-90 sec",
 };
 
 export const encryptionDurationDescriptions: Record<EncryptionDuration, string> = {
@@ -114,7 +116,7 @@ export function estimateEncryptionDurationMs(duration: EncryptionDuration, conte
 }
 
 export function formatDurationMs(ms: number): string {
-    if (ms < 1500) return `~${Math.max(1, Math.round(ms / 100) / 10)} sec`;
-    if (ms < 60_000) return `~${Math.round(ms / 1000)} sec`;
-    return `~${Math.round(ms / 6000) / 10} min`;
+    if (ms < 1500) return `${Math.max(1, Math.round(ms / 100) / 10)} sec`;
+    if (ms < 60_000) return `${Math.round(ms / 1000)} sec`;
+    return `${Math.round(ms / 6000) / 10} min`;
 }

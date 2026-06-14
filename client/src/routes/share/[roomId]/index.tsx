@@ -38,7 +38,7 @@ import {
 } from '~/utils/encryption/handlePrepareEncription';
 import { MINUTE_MS } from '~/constants/time';
 import { encodeData } from '~/utils/encryption/encodeData';
-import { fingerprintForPublicKey, packForWire, type SignerKeys } from '~/utils/transport/payload';
+import { fingerprintForPublicKey, loadSigningKeys, packForWire, saveSigningKeys, type SignerKeys } from '~/utils/transport/payload';
 import { createSenderPeer } from '~/utils/transport/webrtc';
 
 type PeerStatus = 'waiting' | 'connecting' | 'p2p-ready' | 'relay';
@@ -60,6 +60,7 @@ export default component$(() => {
     const signingEnabled = useSignal<boolean>(true);
     const peerStatus = useSignal<PeerStatus>('waiting');
     const receiverCount = useSignal<number>(0);
+    const participantCount = useSignal<number>(0);
     const isEncrypting = useSignal<boolean>(false);
     const selectedDuration = useSignal<EncryptionDuration>(EncryptionDuration.Fast);
     const shareCode = useSignal<string>('');
@@ -67,6 +68,14 @@ export default component$(() => {
     const { roomId } = loc.params;
 
     const progress = useStore({ pct: 0, phase: '' as string, detail: '' as string });
+    // Live timer for the current transfer. `startedAt` flips on at Send time
+    // and back to 0 once the bar is reset; `nowMs` ticks every 250 ms while
+    // the timer is active so elapsed/remaining re-render smoothly.
+    const transferTimer = useStore<{ startedAt: number; estimatedMs: number; nowMs: number }>({
+        startedAt: 0,
+        estimatedMs: 0,
+        nowMs: 0,
+    });
 
     useVisibleTask$(({ track, cleanup }) => {
         track(() => roomId);
@@ -77,23 +86,14 @@ export default component$(() => {
             socket.emit(SocketEventTypes.LeaveRoom);
             socket.disconnect();
         });
-        const body: CreateRoomDto = { roomId, useOneTimeCodes: false };
 
-        socket.emit(SocketEventTypes.CreateRoom, body);
-        socket.emit(SocketEventTypes.JoinRoom, { roomId: loc.params.roomId });
-        socketStore.socket = noSerialize(socket);
-
-        // Eagerly generate the Dilithium signing keypair (~3 s) so the user
-        // isn't waiting on it when they click Send.
-        (async () => {
-            const dilithium = await getDilithium();
-            const keys = (await dilithium.keyPair()) as SignerKeys;
-            signerStore.keys = noSerialize(keys);
-            fingerprint.value = await fingerprintForPublicKey(keys.publicKey);
-        })();
-
+        // Register listeners BEFORE any emit. socket.io-client buffers emits
+        // until connect, but if the manager is multiplexed/cached the response
+        // can otherwise arrive before the listener is attached and get
+        // silently dropped — RoomState was hitting this on receiver join.
         socket.on(SocketEventTypes.RoomState, (state: RoomStatePayload) => {
             receiverCount.value = state.receiverCount;
+            participantCount.value = state.participantCount;
         });
 
         socket.on(SocketEventTypes.UserConnected, function () {
@@ -118,6 +118,36 @@ export default component$(() => {
                 socketStore.channel = noSerialize(undefined as unknown as RTCDataChannel);
             }
         });
+
+        const body: CreateRoomDto = { roomId, useOneTimeCodes: false };
+        socket.emit(SocketEventTypes.CreateRoom, body);
+        socket.emit(SocketEventTypes.JoinRoom, { roomId: loc.params.roomId });
+        socketStore.socket = noSerialize(socket);
+
+        // Eagerly generate the Dilithium signing keypair (~3 s) so the user
+        // isn't waiting on it when they click Send. We persist it per-room in
+        // sessionStorage so a reload doesn't mint a new fingerprint and
+        // invalidate URLs the user already shared.
+        (async () => {
+            const cached = loadSigningKeys(roomId);
+            if (cached) {
+                signerStore.keys = noSerialize(cached);
+                fingerprint.value = await fingerprintForPublicKey(cached.publicKey);
+                return;
+            }
+            const dilithium = await getDilithium();
+            const keys = (await dilithium.keyPair()) as SignerKeys;
+            signerStore.keys = noSerialize(keys);
+            fingerprint.value = await fingerprintForPublicKey(keys.publicKey);
+            saveSigningKeys(roomId, keys);
+        })();
+
+        // 250 ms tick that drives elapsed/remaining text in the timer card.
+        // Only writes while a transfer is active so idle state stays cheap.
+        const interval = window.setInterval(() => {
+            if (transferTimer.startedAt) transferTimer.nowMs = Date.now();
+        }, 250);
+        cleanup(() => window.clearInterval(interval));
     });
 
     const handleSendContentsSubmit$ = $(async ({ target }: QwikSubmitEvent) => {
@@ -155,19 +185,80 @@ export default component$(() => {
         progress.detail = `Receiver generates ${kemCount} keypair${kemCount === 1 ? '' : 's'}`;
         let cumulative = 0;
 
+        // Kick off the live timer and tell receivers we just hit Send so they
+        // can show the same countdown.
+        const messageBytes = new TextEncoder().encode(text).length;
+        const transferEstimateMs = estimateEncryptionDurationMs(encryptionDuration, messageBytes);
+        transferTimer.startedAt = Date.now();
+        transferTimer.nowMs = transferTimer.startedAt;
+        transferTimer.estimatedMs = transferEstimateMs;
+        socketStore.socket.emit(SocketEventTypes.SendStarted, {
+            roomId,
+            encryptionDuration,
+            estimatedMs: transferEstimateMs,
+        });
+
         try {
-            const encryptionInputs = await handlePrepareEncryption(
-                AbortSignal.timeout(2 * MINUTE_MS),
-                encryptionDuration,
-                socketStore.socket,
-                roomId,
-            );
-            cumulative += prepCost;
+            // While the receiver chews through keygen, light up the progress
+            // bar per keypair completion. McEliece in particular takes ~9 s
+            // and otherwise leaves the bar frozen at 1 %.
+            const onKeygenProgress = (event: {
+                phase: 'start' | 'done';
+                type: EncryptionTypes;
+                label: string;
+                index: number;
+                total: number;
+                tookMs?: number;
+            }) => {
+                if (event.phase === 'start') {
+                    progress.phase = `Receiver: ${event.label}…`;
+                    progress.detail = `Generating keypair ${event.index + 1} of ${event.total}`;
+                } else {
+                    // Apportion the receiver-keygen budget across the keys we
+                    // know about so each completion advances the bar.
+                    const slice = prepCost / Math.max(1, event.total);
+                    cumulative = Math.min(prepCost, cumulative + slice);
+                    progress.pct = toPct(cumulative);
+                    progress.detail = `Generated ${event.index + 1} of ${event.total} (${event.label} took ${(event.tookMs ?? 0) > 1000 ? Math.round((event.tookMs ?? 0) / 100) / 10 + 's' : (event.tookMs ?? 0) + 'ms'})`;
+                }
+            };
+            socketStore.socket.on(SocketEventTypes.KeygenProgress, onKeygenProgress);
+
+            // Tier-aware ceiling. UltraHigh on a slow box can legitimately
+            // take >2 min between McEliece keygen and the SPHINCS+ signing
+            // cascade — the old fixed 2-minute budget was the actual cause
+            // of the "timeout error" users saw on UltraHigh. Floor at 3 min,
+            // give 5× the estimate as headroom for cold module loads
+            // (libsodium init on first use can add tens of seconds).
+            const prepareTimeoutMs = Math.max(3 * MINUTE_MS, transferEstimateMs * 5);
+
+            let encryptionInputs;
+            try {
+                encryptionInputs = await handlePrepareEncryption(
+                    AbortSignal.timeout(prepareTimeoutMs),
+                    encryptionDuration,
+                    socketStore.socket,
+                    roomId,
+                );
+            } finally {
+                socketStore.socket.off(SocketEventTypes.KeygenProgress, onKeygenProgress);
+            }
+            // Snap to the full receiver-keygen budget in case the slice math
+            // undershot (events can be missed if the receiver lost the socket).
+            cumulative = Math.max(cumulative, prepCost);
             progress.pct = toPct(cumulative);
+            progress.phase = 'Encrypting cascade';
+            progress.detail = '';
 
             const publicKeyBundles = encryptionInputs as unknown as { type: EncryptionTypes; publicKey: Uint8Array }[];
+            console.log(
+                `[cascade] received ${publicKeyBundles.length} public key bundle(s); cascade order:`,
+                orderedEncryptionTypes.map((t) => getTextForEncriptionType(t)).join(' -> '),
+            );
             const encodedData = encodeData(text);
+            console.log(`[cascade] encoded plaintext: ${encodedData.byteLength} bytes`);
 
+            const optsBuildStart = performance.now();
             const encryptionOptions = await Promise.all(
                 orderedEncryptionTypes.map(async (type) => {
                     if (!encryptionsThatRequireInput.includes(type as any)) {
@@ -177,11 +268,17 @@ export default component$(() => {
                     if (!input) throw new Error('Public key was not found while encrypting');
                     let recipientPublicKey: CryptoKey | Uint8Array | null = null;
                     switch (type) {
-                        case EncryptionTypes.hpkeJs:
-                            recipientPublicKey = await (
-                                await getHpkeSuite()
-                            ).kem.deserializePublicKey(new Uint8Array(input.publicKey).buffer as ArrayBuffer);
+                        case EncryptionTypes.hpkeJs: {
+                            const t0 = performance.now();
+                            const suite = await getHpkeSuite();
+                            console.log(`[cascade] hpke suite ready in ${Math.round(performance.now() - t0)} ms`);
+                            const t1 = performance.now();
+                            recipientPublicKey = await suite.kem.deserializePublicKey(
+                                new Uint8Array(input.publicKey).buffer as ArrayBuffer,
+                            );
+                            console.log(`[cascade] hpke deserializePublicKey in ${Math.round(performance.now() - t1)} ms`);
                             break;
+                        }
                         case EncryptionTypes.crystalsKyber:
                         case EncryptionTypes.ntru:
                         case EncryptionTypes.mceliece:
@@ -192,14 +289,21 @@ export default component$(() => {
                     return { type, recipientPublicKey } as EncryptDataInput;
                 }),
             );
+            console.log(`[cascade] built encryptionOptions in ${Math.round(performance.now() - optsBuildStart)} ms; starting cascade`);
 
             const result = await encryptMultipleTimes(encodedData, encryptionOptions, ({ index, total, type, phase }) => {
                 if (phase === 'before') {
                     progress.phase = `Layer ${index + 1} of ${total}: ${getTextForEncriptionType(type)}`;
                     progress.detail = 'Encrypting…';
+                    console.log(
+                        `[cascade] layer ${index + 1}/${total} ${getTextForEncriptionType(type)} — start (input bytes will be logged inside encryptData)`,
+                    );
+                    (window as any).__layerStart = performance.now();
                 } else {
                     cumulative += algorithmSenderCostMs[type];
                     progress.pct = toPct(cumulative);
+                    const took = Math.round(performance.now() - ((window as any).__layerStart ?? performance.now()));
+                    console.log(`[cascade] layer ${index + 1}/${total} ${getTextForEncriptionType(type)} — done in ${took} ms`);
                 }
             });
             if (!result || !socketStore.socket) {
@@ -252,6 +356,9 @@ export default component$(() => {
                     progress.pct = 0;
                     progress.phase = '';
                     progress.detail = '';
+                    transferTimer.startedAt = 0;
+                    transferTimer.estimatedMs = 0;
+                    transferTimer.nowMs = 0;
                 }
             }, 4000);
         }
@@ -294,7 +401,8 @@ export default component$(() => {
         relay: 'dot dot--orange',
     };
 
-    const sendDisabled = isEncrypting.value || peerStatus.value === 'waiting' || (signingEnabled.value && !fingerprint.value);
+    const sendDisabled =
+        isEncrypting.value || peerStatus.value === 'waiting' || (signingEnabled.value && !fingerprint.value) || !messageText.value.trim();
 
     const contentBytes = new TextEncoder().encode(messageText.value || '').length;
     const estimatedMs = estimateEncryptionDurationMs(selectedDuration.value, contentBytes);
@@ -303,6 +411,11 @@ export default component$(() => {
     const shareUrl = `${loc.url.href.replace('share', 'receive')}?code=${shareCode.value}${
         signingEnabled.value && fingerprint.value ? `&fp=${encodeURIComponent(fingerprint.value)}` : ''
     }`;
+
+    const isActive = transferTimer.startedAt > 0;
+    const elapsed = Math.max(0, transferTimer.nowMs - transferTimer.startedAt);
+    const remaining = Math.max(0, transferTimer.estimatedMs - elapsed);
+    const overrun = elapsed > transferTimer.estimatedMs;
 
     return (
         <div class="page">
@@ -316,12 +429,17 @@ export default component$(() => {
                     <span class={statusDot[peerStatus.value]} aria-hidden="true" />
                     <span>{statusLabel[peerStatus.value]}</span>
                 </div>
-                <div class="badge">
-                    {receiverCount.value === 0
-                        ? 'No receivers'
-                        : receiverCount.value === 1
-                          ? '1 receiver in room'
-                          : `${receiverCount.value} receivers in room`}
+                <div class="badges">
+                    <div class="badge">
+                        {participantCount.value} {participantCount.value === 1 ? 'person' : 'people'} in room
+                    </div>
+                    <div class={`badge ${receiverCount.value > 0 ? 'badge--ok' : 'badge--warn'}`}>
+                        {receiverCount.value === 0
+                            ? 'No receivers yet'
+                            : receiverCount.value === 1
+                              ? '1 receiver online'
+                              : `${receiverCount.value} receivers online`}
+                    </div>
                 </div>
             </section>
 
@@ -404,6 +522,18 @@ export default component$(() => {
                     </div>
                 )}
 
+                {isActive && (
+                    <div class="timer">
+                        <span class="timer__label">{overrun ? 'Taking longer than expected' : 'Time remaining'}</span>
+                        <span class="timer__value mono">
+                            {overrun ? `+${formatDurationMs(elapsed - transferTimer.estimatedMs)}` : formatDurationMs(remaining)}
+                        </span>
+                        <span class="muted small">
+                            {formatDurationMs(elapsed)} elapsed of {formatDurationMs(transferTimer.estimatedMs)}
+                        </span>
+                    </div>
+                )}
+
                 <div class="row gap">
                     <Button type="submit" disabled={sendDisabled}>
                         {isEncrypting.value ? 'Encrypting & sending…' : 'Send Contents'}
@@ -411,7 +541,10 @@ export default component$(() => {
                     {!isEncrypting.value && peerStatus.value === 'waiting' && (
                         <span class="muted small">Send is disabled until the receiver joins.</span>
                     )}
-                    {!isEncrypting.value && peerStatus.value !== 'waiting' && (
+                    {!isEncrypting.value && peerStatus.value !== 'waiting' && !messageText.value.trim() && (
+                        <span class="muted small">Type a secret to enable Send.</span>
+                    )}
+                    {!isEncrypting.value && peerStatus.value !== 'waiting' && messageText.value.trim() && (
                         <span class="muted small">Estimated time for current message: {formatDurationMs(estimatedMs)}</span>
                     )}
                 </div>

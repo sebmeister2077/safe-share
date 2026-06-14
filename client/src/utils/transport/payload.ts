@@ -60,6 +60,39 @@ export async function fingerprintForPublicKey(publicKey: Uint8Array): Promise<st
     return toBase64Url(new Uint8Array(digest).slice(0, 16));
 }
 
+// Persists the sender's Dilithium signing identity for the current room into
+// `sessionStorage`. Without this, every page reload mints a new keypair (and
+// therefore a new fingerprint), invalidating any URL the user already shared
+// and triggering "fingerprint-mismatch" on the receiver.
+const SIGNING_KEY_PREFIX = 'safe-file-share:signing-key:';
+
+export function loadSigningKeys(roomId: string): SignerKeys | null {
+    if (typeof sessionStorage === 'undefined') return null;
+    try {
+        const raw = sessionStorage.getItem(SIGNING_KEY_PREFIX + roomId);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as { publicKey: string; privateKey: string };
+        return {
+            publicKey: fromBase64(parsed.publicKey),
+            privateKey: fromBase64(parsed.privateKey),
+        };
+    } catch {
+        return null;
+    }
+}
+
+export function saveSigningKeys(roomId: string, keys: SignerKeys): void {
+    if (typeof sessionStorage === 'undefined') return;
+    try {
+        sessionStorage.setItem(
+            SIGNING_KEY_PREFIX + roomId,
+            JSON.stringify({ publicKey: toBase64(keys.publicKey), privateKey: toBase64(keys.privateKey) }),
+        );
+    } catch {
+        /* quota or private-mode — fall back to ephemeral identity */
+    }
+}
+
 // Outer envelope written to the wire. When signed, the inner serialized payload
 // is wrapped by a Dilithium signed-message and the receiver can both verify
 // authenticity (matching the fingerprint baked into the room URL) and recover

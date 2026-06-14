@@ -1,6 +1,5 @@
 import { $ } from '@builder.io/qwik';
 import { Socket } from 'socket.io-client';
-import { SECOND_MS } from '~/constants/time';
 import { EncryptionDuration, encryptionDurationMappings } from '~/enums/encryptionDuration';
 import { EncryptionTypes } from '~/enums/encryptionTypes';
 import { SocketEventTypes } from '~/enums/SocketEventTypes';
@@ -15,19 +14,15 @@ export const encryptionsThatRequireInput = [
     EncryptionTypes.hpkeJs,
 ] as const;
 export const handlePrepareEncryption = $(async function (signal: AbortSignal, encryptionDuration: EncryptionDuration, socket: Socket, roomId: string) {
-    // please make this be ok
-    // const typesToBeFetched: [EncryptionTypes.hpkeJs, EncryptionTypes.crystalsKyber, EncryptionTypes.ntru] | [EncryptionTypes.hpkeJs, EncryptionTypes.crystalsKyber, EncryptionTypes.ntru, EncryptionTypes.mceliece] = [
-    //     EncryptionTypes.hpkeJs, EncryptionTypes.crystalsKyber, EncryptionTypes.ntru
-    // ];
     const typesToBeFetched: TypesToBeFetched<typeof encryptionDuration> =
         encryptionDuration >= EncryptionDuration.High
             ? ([EncryptionTypes.hpkeJs, EncryptionTypes.ntru, EncryptionTypes.crystalsKyber, EncryptionTypes.mceliece] as const)
             : ([EncryptionTypes.hpkeJs, EncryptionTypes.ntru, EncryptionTypes.crystalsKyber] as const);
 
-    console.log("preparing encryption")
+    const startedAt = performance.now();
+    console.log(`[prepare] requesting ${typesToBeFetched.length} public keys from receiver…`);
     const response = await handleRequestPublicKey(typesToBeFetched);
-
-    console.log("requested public keys succesfully");
+    console.log(`[prepare] receiver responded with public keys in ${Math.round(performance.now() - startedAt)} ms`);
     return response;
     async function handleRequestPublicKey<T extends EncryptionTypesThatRequireInputs, Arr extends readonly T[]>(
         encryptionTypes: Arr,
@@ -35,17 +30,25 @@ export const handlePrepareEncryption = $(async function (signal: AbortSignal, en
         // Subscribe before emitting: the receiver may respond before this promise body runs again,
         // and the backend doesn't ack RequestPublicRequestKey, so emitWithAck would hang forever.
         return await new Promise((res, rej) => {
-            const timeout = setTimeout(() => {
+            const cleanup = () => {
+                signal.removeEventListener('abort', onAbort);
                 socket.off(SocketEventTypes.SendPublicRequestKey, onResponse);
-                rej("TIMEOUT");
-            }, 10 * SECOND_MS);
+            };
             const onResponse = (data: any) => {
-                clearTimeout(timeout);
+                cleanup();
                 res(data);
             };
+            const onAbort = () => {
+                cleanup();
+                rej(new Error(`Timed out waiting for receiver public keys (after ${Math.round(performance.now() - startedAt)} ms)`));
+            };
+            if (signal.aborted) {
+                onAbort();
+                return;
+            }
+            signal.addEventListener('abort', onAbort, { once: true });
             socket.once(SocketEventTypes.SendPublicRequestKey, onResponse);
 
-            console.log("Emmiting socket request public keys event")
             socket.emit(SocketEventTypes.RequestPublicRequestKey, { encryptionTypes, roomId });
         });
     }

@@ -65,46 +65,72 @@ export const encryptData = $(async function <Type extends EncryptionTypes>(
     data: Uint8Array,
     opts: { type: Type } & EncryptDataInput,
 ): Promise<null | EncryptionOutput> {
+    const __t0 = performance.now();
+    const __log = (stage: string, extra?: Record<string, unknown>) => {
+        console.log(
+            `[encryptData] ${opts.type} ${stage} @ ${Math.round(performance.now() - __t0)} ms` +
+            (extra ? ' ' + JSON.stringify(extra) : ''),
+        );
+    };
+    __log('begin', { inputBytes: data.byteLength });
     switch (opts.type) {
         //Message type encryptions
         case EncryptionTypes.sphincs: {
             const sphincs = await getSphincs();
+            __log('module loaded');
             const { privateKey, publicKey } = await sphincs.keyPair();
+            __log('keyPair done');
             const encryptedData = await sphincs.sign(data, privateKey);
+            __log('sign done', { signatureBytes: encryptedData.byteLength });
             return { encryptedData, publicKey, type: opts.type };
         }
         case EncryptionTypes.supersphincs: {
             const superSphincs = await getSuperSphincs();
+            __log('module loaded');
             const { privateKey, publicKey } = await superSphincs.keyPair();
+            __log('keyPair done');
             const encryptedData = await superSphincs.sign(data, privateKey);
+            __log('sign done', { signatureBytes: encryptedData.byteLength });
             return { encryptedData, publicKey, type: opts.type };
         }
         case EncryptionTypes.superdilithium: {
             const superDilithium = await getSuperDilithium();
+            __log('module loaded');
             const { privateKey, publicKey } = await superDilithium.keyPair();
+            __log('keyPair done');
             const encryptedData = await superDilithium.sign(data, privateKey);
+            __log('sign done', { signatureBytes: encryptedData.byteLength });
             return { encryptedData, publicKey, type: opts.type };
         }
         case EncryptionTypes.falcon: {
             const falcon = await getFalcon();
+            __log('module loaded');
             const { privateKey, publicKey } = await falcon.keyPair();
+            __log('keyPair done');
             const encryptedData = await falcon.sign(data, privateKey);
+            __log('sign done', { signatureBytes: encryptedData.byteLength });
             return { encryptedData, publicKey, type: opts.type };
         }
         case EncryptionTypes.dilithiumCrystals: {
             const dilithium = await getDilithium();
+            __log('module loaded');
             const { privateKey, publicKey } = await dilithium.keyPair();
+            __log('keyPair done');
             const encryptedData = await dilithium.sign(data, privateKey);
+            __log('sign done', { signatureBytes: encryptedData.byteLength });
             return { encryptedData, publicKey, type: opts.type };
         }
         case EncryptionTypes.hpkeJs: {
             const { recipientPublicKey } = opts as PickFromConditionalType<EncryptDataInput, EncryptionTypes.hpkeJs>;
             const suite = await getHpkeSuite();
+            __log('suite ready');
             const sender = await suite.createSenderContext({
                 recipientPublicKey: recipientPublicKey,
             });
+            __log('sender context');
             const buffer = await sender.seal(data);
             const encryptedData = new Uint8Array(buffer);
+            __log('seal done', { ctBytes: encryptedData.byteLength });
             return { encryptedData, type: opts.type, enc: sender.enc };
         }
 
@@ -112,7 +138,9 @@ export const encryptData = $(async function <Type extends EncryptionTypes>(
         case EncryptionTypes.ntru: {
             const { recipientPublicKey } = opts as PickFromConditionalType<EncryptDataInput, EncryptionTypes.ntru>;
             const ntru = await getNtru();
+            __log('module loaded');
             const { cyphertext: cypherText, secret } = await ntru.encrypt(recipientPublicKey);
+            __log('kem encap done');
 
             const iv = crypto.getRandomValues(new Uint8Array(24));
             const algorithm: Parameters<typeof crypto.subtle.encrypt>[0] = {
@@ -122,13 +150,16 @@ export const encryptData = $(async function <Type extends EncryptionTypes>(
             };
             const key = await crypto.subtle.importKey('raw', secret as BufferSource, algorithm, false, ['encrypt']);
             const encryptedData = await crypto.subtle.encrypt(algorithm, key, data as BufferSource);
+            __log('aes-gcm done', { ctBytes: encryptedData.byteLength });
 
             return { encryptedData: new Uint8Array(encryptedData), type: opts.type, cypherText, iv };
         }
         case EncryptionTypes.mceliece: {
             const { recipientPublicKey } = opts as PickFromConditionalType<EncryptDataInput, EncryptionTypes.mceliece>;
             const mceliece = await getMceliece();
+            __log('module loaded');
             const { cyphertext: cypherText, secret } = await mceliece.encrypt(recipientPublicKey);
+            __log('kem encap done');
 
             const iv = crypto.getRandomValues(new Uint8Array(24));
             const algorithm: Parameters<typeof crypto.subtle.encrypt>[0] = {
@@ -138,14 +169,17 @@ export const encryptData = $(async function <Type extends EncryptionTypes>(
             };
             const key = await crypto.subtle.importKey('raw', secret as BufferSource, algorithm, false, ['encrypt']);
             const encryptedData = await crypto.subtle.encrypt(algorithm, key, data as BufferSource);
+            __log('aes-gcm done', { ctBytes: encryptedData.byteLength });
 
             return { encryptedData: new Uint8Array(encryptedData), type: opts.type, cypherText, iv };
         }
         case EncryptionTypes.crystalsKyber: {
             const { recipientPublicKey } = opts as PickFromConditionalType<EncryptDataInput, EncryptionTypes.crystalsKyber>;
             const Kyber1024 = await getKyber1024();
+            __log('module loaded');
             const sender = new Kyber1024();
             const [cypherText, secret] = await sender.encap(recipientPublicKey);
+            __log('kem encap done');
 
             const iv = crypto.getRandomValues(new Uint8Array(24));
             const algorithm: Parameters<typeof crypto.subtle.encrypt>[0] = {
@@ -155,6 +189,7 @@ export const encryptData = $(async function <Type extends EncryptionTypes>(
             };
             const key = await crypto.subtle.importKey('raw', secret as BufferSource, algorithm, false, ['encrypt']);
             const encryptedData = await crypto.subtle.encrypt(algorithm, key, data as BufferSource);
+            __log('aes-gcm done', { ctBytes: encryptedData.byteLength });
             return { encryptedData: new Uint8Array(encryptedData), type: opts.type, cypherText, iv };
         }
         default:

@@ -12,11 +12,21 @@ import { SECOND_MS } from '~/constants/time';
 import { type EncryptionTypesThatRequireInputs } from '~/utils/encryption/handlePrepareEncription';
 import { unpackFromWire } from '~/utils/transport/payload';
 import { createReceiverPeer } from '~/utils/transport/webrtc';
+import { type EncryptionDuration, encryptionDurationEstimates, formatDurationMs } from '~/enums/encryptionDuration';
 import styles from './styles.css?inline';
 
-type ReceiveStatus = 'connecting' | 'sender-missing' | 'waiting-for-send' | 'preparing-keys' | 'decrypting' | 'received' | 'rejected';
+type ReceiveStatus =
+    | 'connecting'
+    | 'sender-missing'
+    | 'waiting-for-send'
+    | 'sending'
+    | 'preparing-keys'
+    | 'decrypting'
+    | 'received'
+    | 'rejected';
 
 type RoomStatePayload = { participantCount: number; hasSender: boolean; receiverCount: number };
+type SendStartedPayload = { encryptionDuration: EncryptionDuration; estimatedMs: number; startedAt: number };
 
 export default component$(() => {
     useStylesScoped$(styles);
@@ -29,6 +39,15 @@ export default component$(() => {
     const expectedFingerprint = useSignal<string>('');
     const participantCount = useSignal<number>(0);
     const senderPresent = useSignal<boolean>(false);
+    // Live timer mirrored from the SendStarted broadcast. `startedAt` flips on
+    // when the sender clicks Send; `nowMs` ticks every 250 ms so elapsed/
+    // remaining text re-renders smoothly.
+    const transferTimer = useStore<{ startedAt: number; estimatedMs: number; nowMs: number; tier: EncryptionDuration | 0 }>({
+        startedAt: 0,
+        estimatedMs: 0,
+        nowMs: 0,
+        tier: 0,
+    });
     const { roomId } = loc.params;
 
     useVisibleTask$(({ track, cleanup }) => {
@@ -45,8 +64,17 @@ export default component$(() => {
             socket.emit(SocketEventTypes.LeaveRoom);
             socket.disconnect();
         });
-        socket.emit(SocketEventTypes.JoinRoom, { roomId: loc.params.roomId });
-        socketStore.socket = noSerialize(socket);
+
+        // Register every listener BEFORE the JoinRoom emit. With a
+        // multiplexed/cached socket.io manager the JoinRoom response can
+        // otherwise arrive before the listener attaches and get dropped,
+        // which is what was leaving the page stuck on "Sender offline".
+        socket.on('connect', () => {
+            // Socket is up; the actual sender-presence answer arrives on the
+            // RoomState broadcast. Until then, assume the worst (no sender)
+            // so we don't sit on "Connecting…" forever if RoomState is lost.
+            if (status.value === 'connecting') status.value = 'sender-missing';
+        });
 
         socket.on(SocketEventTypes.RoomState, (state: RoomStatePayload) => {
             participantCount.value = state.participantCount;
@@ -63,6 +91,23 @@ export default component$(() => {
             if (role === 'sender') {
                 notifyError('Sender left the room');
                 if (!receivedText.value) status.value = 'sender-missing';
+                transferTimer.startedAt = 0;
+                transferTimer.estimatedMs = 0;
+                transferTimer.tier = 0;
+            }
+        });
+
+        socket.on(SocketEventTypes.SendStarted, (payload: SendStartedPayload) => {
+            // Sender just clicked Send — flip into the synchronized progress
+            // view. Use the receiver's local clock as the start so we don't
+            // skew on cross-machine clock drift, but keep the sender's
+            // estimate for the countdown target.
+            transferTimer.startedAt = Date.now();
+            transferTimer.nowMs = transferTimer.startedAt;
+            transferTimer.estimatedMs = payload.estimatedMs;
+            transferTimer.tier = payload.encryptionDuration;
+            if (status.value === 'waiting-for-send' || status.value === 'sender-missing' || status.value === 'connecting') {
+                status.value = 'sending';
             }
         });
 
@@ -77,6 +122,9 @@ export default component$(() => {
             const unpacked = await unpackFromWire(serialized, expectedFingerprint.value || null);
             if (!unpacked.ok) {
                 status.value = 'rejected';
+                transferTimer.startedAt = 0;
+                transferTimer.estimatedMs = 0;
+                transferTimer.tier = 0;
                 switch (unpacked.reason) {
                     case 'downgrade':
                         notifyError('Rejected: sender did not sign this transfer (possible MITM)');
@@ -119,6 +167,9 @@ export default component$(() => {
             receivedText.value = new TextDecoder().decode(decrypted);
             verificationStatus.value = unpacked.verified ? 'verified' : 'unsigned';
             status.value = 'received';
+            transferTimer.startedAt = 0;
+            transferTimer.estimatedMs = 0;
+            transferTimer.tier = 0;
             notifySuccess(unpacked.verified ? 'Received a verified secret' : 'Received a secret (unsigned)');
         };
 
@@ -128,7 +179,11 @@ export default component$(() => {
             SocketEventTypes.RequestPublicRequestKey,
             async ({ encryptionTypes }: Record<'encryptionTypes', EncryptionTypesThatRequireInputs[]>) => {
                 status.value = 'preparing-keys';
-                const result = await prepareKeygens(AbortSignal.timeout(60 * SECOND_MS), encryptionTypes);
+                const result = await prepareKeygens(AbortSignal.timeout(60 * SECOND_MS), encryptionTypes, (event) => {
+                    // Forward keygen progress to the sender so its progress
+                    // bar can move while we're chewing through McEliece.
+                    socket.emit(SocketEventTypes.KeygenProgress, event);
+                });
                 const privateKeys: Record<number, unknown> = {};
                 for (const entry of result) {
                     privateKeys[entry.type] = (entry.keys as { privateKey: unknown })?.privateKey;
@@ -152,6 +207,16 @@ export default component$(() => {
             },
         );
         socket.on(SocketEventTypes.SendRoom, (data: string) => handleIncoming(data));
+
+        // Listeners are all wired up — safe to join now.
+        socket.emit(SocketEventTypes.JoinRoom, { roomId: loc.params.roomId });
+        socketStore.socket = noSerialize(socket);
+
+        // 250 ms tick that drives elapsed/remaining text in the timer card.
+        const interval = window.setInterval(() => {
+            if (transferTimer.startedAt) transferTimer.nowMs = Date.now();
+        }, 250);
+        cleanup(() => window.clearInterval(interval));
     });
 
     const handleCopyText$ = $(async () => {
@@ -174,6 +239,7 @@ export default component$(() => {
         connecting: 'Connecting to the room…',
         'sender-missing': 'Waiting for the sender to connect',
         'waiting-for-send': 'Connected — waiting for the sender to hit Send',
+        sending: 'Sender is encrypting and sending…',
         'preparing-keys': 'Generating decryption keys in your browser…',
         decrypting: 'Decrypting the cascade locally…',
         received: 'Secret received',
@@ -183,6 +249,7 @@ export default component$(() => {
         connecting: 'dot dot--info dot--pulse',
         'sender-missing': 'dot dot--warn',
         'waiting-for-send': 'dot dot--ok dot--pulse',
+        sending: 'dot dot--info dot--pulse',
         'preparing-keys': 'dot dot--info dot--pulse',
         decrypting: 'dot dot--info dot--pulse',
         received: 'dot dot--ok',
@@ -229,6 +296,29 @@ export default component$(() => {
                 <p class="callout callout--warn">⚠ Unsigned transfer — confidential, but sender identity not verified.</p>
             )}
 
+            {transferTimer.startedAt > 0 &&
+                !receivedText.value &&
+                (() => {
+                    const elapsed = Math.max(0, transferTimer.nowMs - transferTimer.startedAt);
+                    const remaining = Math.max(0, transferTimer.estimatedMs - elapsed);
+                    const overrun = elapsed > transferTimer.estimatedMs;
+                    const tierBaseline = transferTimer.tier ? encryptionDurationEstimates[transferTimer.tier] : '';
+                    return (
+                        <section class="surface stack">
+                            <div class="card-row">
+                                <strong>{overrun ? 'Taking longer than expected…' : 'Sender is sending—estimated time remaining'}</strong>
+                                <span class="mono">
+                                    {overrun ? `+${formatDurationMs(elapsed - transferTimer.estimatedMs)}` : formatDurationMs(remaining)}
+                                </span>
+                            </div>
+                            <span class="muted small">
+                                {formatDurationMs(elapsed)} elapsed of ~{formatDurationMs(transferTimer.estimatedMs)}
+                                {tierBaseline ? ` · tier baseline ${tierBaseline}` : ''}
+                            </span>
+                        </section>
+                    );
+                })()}
+
             {receivedText.value ? (
                 <section class="surface stack">
                     <div class="card-row">
@@ -262,6 +352,12 @@ export default component$(() => {
                         <>
                             <strong>Sender is online — waiting for them to send.</strong>
                             <p>Keep this tab open. The decryption keys are ready on your device.</p>
+                        </>
+                    )}
+                    {status.value === 'sending' && (
+                        <>
+                            <strong>Sender is encrypting and sending…</strong>
+                            <p>Hang tight — the timer above shows roughly how long this tier takes.</p>
                         </>
                     )}
                     {status.value === 'preparing-keys' && (
