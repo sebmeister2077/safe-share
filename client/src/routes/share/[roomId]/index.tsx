@@ -31,6 +31,7 @@ import {
     receiverKeygenCostMs,
 } from '~/enums/encryptionDuration';
 import TextAreaInput from '~/components/inputs/TextAreaInput';
+import ToggleInput from '~/components/inputs/ToggleInput';
 import {
     handlePrepareEncryption,
     getCascadingEncryptionTypesForDuration,
@@ -510,7 +511,7 @@ export default component$(() => {
 
                 <SelectInput
                     name="encryptionDuration"
-                    label="Encryption strength"
+                    label="Encryption Duration"
                     values={encryptionDurationsList}
                     defaultValue={EncryptionDuration.Fast}
                     onChange$={$((e: Event) => {
@@ -520,15 +521,12 @@ export default component$(() => {
                     })}
                 />
 
-                <label class="check">
-                    <input type="checkbox" checked={signingEnabled.value} onChange$={(_, el) => (signingEnabled.value = el.checked)} />
-                    <span>
-                        <strong>Sign transfers (recommended)</strong>
-                        <span class="check-desc">
-                            Adds a Dilithium signature pinned to this room URL — protects against an active man-in-the-middle.
-                        </span>
-                    </span>
-                </label>
+                <ToggleInput
+                    checked={signingEnabled.value}
+                    onChange$={$((next: boolean) => (signingEnabled.value = next))}
+                    label="Sign transfers (recommended)"
+                    description="Adds a Dilithium signature pinned to this room URL — protects against an active man-in-the-middle."
+                />
 
                 {signingEnabled.value && (
                     <div class="stack">

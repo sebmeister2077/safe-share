@@ -1,0 +1,80 @@
+.toggle {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    font-size: 0.9rem;
+    cursor: pointer;
+}
+
+.toggle__input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+.toggle__track {
+    position: relative;
+    flex-shrink: 0;
+    width: 38px;
+    height: 22px;
+    margin-top: 2px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.12);
+    border: 1px solid var(--border-strong);
+    transition: background-color 0.18s ease, border-color 0.18s ease;
+}
+
+.toggle__thumb {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 999px;
+    background: var(--text-primary);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+    transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.18s ease;
+}
+
+.toggle__input:checked+.toggle__track {
+    background: var(--accent);
+    border-color: var(--accent);
+}
+
+.toggle__input:checked+.toggle__track .toggle__thumb {
+    transform: translateX(16px);
+    background: #fff;
+}
+
+.toggle__input:focus-visible+.toggle__track {
+    box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.toggle__input:disabled+.toggle__track {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.toggle__body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.toggle__label {
+    color: var(--text-primary);
+    font-weight: 600;
+}
+
+.toggle__desc {
+    color: var(--text-secondary);
+    font-size: 0.82rem;
+    line-height: 1.45;
+}
