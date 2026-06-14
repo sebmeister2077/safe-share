@@ -16,21 +16,13 @@ export default component$(() => {
                 </p>
             </section>
 
-            <section class="grid gap-4 sm:grid-cols-2">
+            <section class="grid gap-4">
                 <article class="flex flex-col gap-3 rounded-lg border border-white/10 bg-white/5 p-5">
                     <h2 class="text-xl font-medium">Send a secret</h2>
                     <p class="text-sm opacity-70">
                         Create a private room, write your message, and copy the link. Everything is encrypted before it leaves your browser.
                     </p>
                     <Button onClick$={() => nav('/share/' + nanoid())}>Create room</Button>
-                </article>
-
-                <article class="flex flex-col gap-3 rounded-lg border border-white/10 bg-white/5 p-5">
-                    <h2 class="text-xl font-medium">Receive a secret</h2>
-                    <p class="text-sm opacity-70">Got a link? Open it directly. Or paste the room id if that&apos;s all you have.</p>
-                    <Button onClick$={() => nav('/receive/')} variant="secondary">
-                        Open receiver
-                    </Button>
                 </article>
             </section>
 

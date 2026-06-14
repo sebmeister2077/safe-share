@@ -31,11 +31,6 @@ export default component$(() => {
                             Share
                         </Link>
                     </li>
-                    <li>
-                        <Link href="/receive/" class={isActive('/receive') ? styles.active : ''}>
-                            Receive
-                        </Link>
-                    </li>
                 </ul>
             </nav>
         </header>
