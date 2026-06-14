@@ -1,0 +1,2 @@
+- after selecting encryption duration, also display the TYPES of encryption used (Lattice-based cryptography, Multivariate cryptography,Hash-based cryptography, etc
+)

@@ -219,3 +219,104 @@
     max-height: 480px;
     overflow: auto;
 }
+
+.code-form {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+@media (min-width: 540px) {
+    .code-form {
+        flex-direction: row;
+        align-items: stretch;
+    }
+}
+
+.code-input {
+    flex: 1;
+    min-width: 0;
+    padding: 14px 16px;
+    border-radius: 12px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-raised);
+    color: var(--text-primary);
+    font-family: 'JetBrains Mono', ui-monospace, Menlo, monospace;
+    font-size: 1.15rem;
+    letter-spacing: 0.08em;
+    text-align: center;
+    outline: none;
+    transition: border-color 0.15s, box-shadow 0.15s, background-color 0.15s;
+}
+
+.code-input::placeholder {
+    color: var(--text-muted);
+    opacity: 0.5;
+    letter-spacing: 0.08em;
+}
+
+.code-input:focus {
+    border-color: var(--accent);
+    background-color: var(--bg-card);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.code-input--numeric {
+    font-variant-numeric: tabular-nums;
+}
+
+.code-input--alpha {
+    text-transform: uppercase;
+}
+
+.verified-block {
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+    padding: 14px 16px;
+    border-radius: 12px;
+    border: 1px solid rgba(52, 211, 153, 0.35);
+    background: rgba(52, 211, 153, 0.08);
+}
+
+.verified-block__check {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: rgba(52, 211, 153, 0.2);
+    color: var(--success);
+    font-weight: 700;
+    margin-top: 2px;
+}
+
+.verified-block__body {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.verified-block__label {
+    font-size: 0.75rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--success);
+    font-weight: 600;
+}
+
+.verified-block__value {
+    font-family: 'JetBrains Mono', ui-monospace, Menlo, monospace;
+    font-size: 1rem;
+    color: var(--text-primary);
+    word-break: break-all;
+}
+
+.verified-block__hint {
+    font-size: 0.78rem;
+    color: var(--text-secondary);
+    line-height: 1.5;
+}

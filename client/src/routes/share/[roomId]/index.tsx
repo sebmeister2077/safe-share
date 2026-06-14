@@ -38,8 +38,17 @@ import {
 } from '~/utils/encryption/handlePrepareEncription';
 import { MINUTE_MS } from '~/constants/time';
 import { encodeData } from '~/utils/encryption/encodeData';
-import { fingerprintForPublicKey, loadSigningKeys, packForWire, saveSigningKeys, type SignerKeys } from '~/utils/transport/payload';
+import {
+    fingerprintBytesForPublicKey,
+    fingerprintForPublicKey,
+    type FingerprintFormat,
+    loadSigningKeys,
+    packForWire,
+    saveSigningKeys,
+    type SignerKeys,
+} from '~/utils/transport/payload';
 import { createSenderPeer } from '~/utils/transport/webrtc';
+import FingerprintDisplay from '~/components/fingerprint/FingerprintDisplay';
 
 type PeerStatus = 'waiting' | 'connecting' | 'p2p-ready' | 'relay';
 type RoomStatePayload = { participantCount: number; hasSender: boolean; receiverCount: number };
@@ -57,6 +66,15 @@ export default component$(() => {
     // self-signed rubber stamp to actual MITM defence.
     const signerStore = useStore<{ keys: NoSerialize<SignerKeys> | null }>({ keys: null });
     const fingerprint = useSignal<string>('');
+    // Raw 16-byte fingerprint, kept alongside the URL-safe form so the
+    // FingerprintDisplay can render the same value as digits or Crockford
+    // base32 for face-to-face / voice OOB verification.
+    const fingerprintBytesStore = useStore<{ bytes: NoSerialize<Uint8Array> | null }>({ bytes: null });
+    // Display format the sender picks. Drives both the on-screen rendering
+    // and the URL: `compact` puts the value directly in the link, while
+    // `numeric`/`alpha` keep the link clean and ship the human-readable code
+    // to the receiver out of band.
+    const fingerprintFormat = useSignal<FingerprintFormat>('compact');
     const signingEnabled = useSignal<boolean>(true);
     const peerStatus = useSignal<PeerStatus>('waiting');
     const receiverCount = useSignal<number>(0);
@@ -133,12 +151,14 @@ export default component$(() => {
             if (cached) {
                 signerStore.keys = noSerialize(cached);
                 fingerprint.value = await fingerprintForPublicKey(cached.publicKey);
+                fingerprintBytesStore.bytes = noSerialize(await fingerprintBytesForPublicKey(cached.publicKey));
                 return;
             }
             const dilithium = await getDilithium();
             const keys = (await dilithium.keyPair()) as SignerKeys;
             signerStore.keys = noSerialize(keys);
             fingerprint.value = await fingerprintForPublicKey(keys.publicKey);
+            fingerprintBytesStore.bytes = noSerialize(await fingerprintBytesForPublicKey(keys.publicKey));
             saveSigningKeys(roomId, keys);
         })();
 
@@ -365,9 +385,16 @@ export default component$(() => {
     });
 
     const handleCopyRoomClick$ = $(async () => {
-        const url = `${loc.url.href.replace('share', 'receive')}?code=${shareCode.value}${
-            signingEnabled.value && fingerprint.value ? `&fp=${encodeURIComponent(fingerprint.value)}` : ''
-        }`;
+        const base = loc.url.href.replace('share', 'receive');
+        const params: string[] = [`code=${encodeURIComponent(shareCode.value)}`];
+        if (signingEnabled.value && fingerprint.value) {
+            if (fingerprintFormat.value === 'compact') {
+                params.push(`fp=${encodeURIComponent(fingerprint.value)}`);
+            } else {
+                params.push(`fp-mode=${fingerprintFormat.value}`);
+            }
+        }
+        const url = `${base}?${params.join('&')}`;
         const body: CreateRoomDto = { roomId, useOneTimeCodes: false };
         socketStore.socket?.emit(SocketEventTypes.CreateRoomCode, body);
         try {
@@ -375,16 +402,6 @@ export default component$(() => {
             notifySuccess('Link copied to clipboard');
         } catch {
             notifyError('Could not copy — long-press the link to copy manually');
-        }
-    });
-
-    const handleCopyFingerprintClick$ = $(async () => {
-        if (!fingerprint.value) return;
-        try {
-            await navigator.clipboard.writeText(fingerprint.value);
-            notifySuccess('Fingerprint copied');
-        } catch {
-            notifyError('Could not copy fingerprint');
         }
     });
 
@@ -408,9 +425,21 @@ export default component$(() => {
     const estimatedMs = estimateEncryptionDurationMs(selectedDuration.value, contentBytes);
     const baselineEstimate = encryptionDurationEstimates[selectedDuration.value];
 
-    const shareUrl = `${loc.url.href.replace('share', 'receive')}?code=${shareCode.value}${
-        signingEnabled.value && fingerprint.value ? `&fp=${encodeURIComponent(fingerprint.value)}` : ''
-    }`;
+    // Build the share URL based on the picked format. `compact` (URL form) is
+    // the only mode that puts the fingerprint *in* the link — the others ship
+    // only an `fp-mode` hint so the receiver knows to ask for the OOB code.
+    const shareUrl = (() => {
+        const base = loc.url.href.replace('share', 'receive');
+        const params: string[] = [`code=${encodeURIComponent(shareCode.value)}`];
+        if (signingEnabled.value && fingerprint.value) {
+            if (fingerprintFormat.value === 'compact') {
+                params.push(`fp=${encodeURIComponent(fingerprint.value)}`);
+            } else {
+                params.push(`fp-mode=${fingerprintFormat.value}`);
+            }
+        }
+        return `${base}?${params.join('&')}`;
+    })();
 
     const isActive = transferTimer.startedAt > 0;
     const elapsed = Math.max(0, transferTimer.nowMs - transferTimer.startedAt);
@@ -454,9 +483,13 @@ export default component$(() => {
                     </Button>
                 </div>
                 <p class="hint">
-                    {signingEnabled.value
-                        ? 'The fingerprint is baked into the URL so the recipient can refuse a tampered transfer.'
-                        : 'Signing is off — the recipient will accept any sender on this room id.'}
+                    {!signingEnabled.value
+                        ? 'Signing is off — the recipient will accept any sender on this room id.'
+                        : fingerprintFormat.value === 'compact'
+                          ? 'The fingerprint is baked into the URL. Anyone who reads the link can verify the sender — but so can a snoop on the channel that carries it.'
+                          : fingerprintFormat.value === 'numeric'
+                            ? 'The link no longer contains the fingerprint. Read the numeric code below to the recipient over a separate channel (in person, phone call, video meeting).'
+                            : 'The link no longer contains the fingerprint. Tell the recipient the alphanumeric code below over a separate channel (in person, phone, video meeting).'}
                 </p>
             </section>
 
@@ -498,14 +531,20 @@ export default component$(() => {
                 </label>
 
                 {signingEnabled.value && (
-                    <div class="fp-row">
-                        <span class="muted">Signing key fingerprint:</span>
-                        <code class="mono break">{fingerprint.value || 'generating…'}</code>
-                        {fingerprint.value && (
-                            <button type="button" onClick$={handleCopyFingerprintClick$} class="chip">
-                                Copy
-                            </button>
-                        )}
+                    <div class="stack">
+                        <FingerprintDisplay
+                            bytes={fingerprintBytesStore.bytes ?? null}
+                            label="Signing key fingerprint"
+                            format={fingerprintFormat.value}
+                            onFormatChange$={$((next: FingerprintFormat) => (fingerprintFormat.value = next))}
+                        />
+                        <p class="hint">
+                            <strong>When to switch:</strong> the URL form goes wherever the link goes — if you're forwarding the link
+                            through email, chat, or a server you don't fully trust, an attacker on that channel sees the fingerprint and
+                            can't be caught swapping it. Pick <em>Numeric</em> or <em>Alphanumeric</em> when you can read the code aloud in
+                            a meeting, on a call, or in person; the link stays clean and the verification check moves to a channel the
+                            attacker isn't on.
+                        </p>
                     </div>
                 )}
 

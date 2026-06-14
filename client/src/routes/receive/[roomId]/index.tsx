@@ -10,8 +10,14 @@ import { EncryptionTypes } from '~/enums/encryptionTypes';
 import { prepareKeygens } from '~/utils/encryption/prepareKeyGens';
 import { SECOND_MS } from '~/constants/time';
 import { type EncryptionTypesThatRequireInputs } from '~/utils/encryption/handlePrepareEncription';
-import { unpackFromWire } from '~/utils/transport/payload';
+import {
+    fingerprintBytesFromCompact,
+    type FingerprintFormat,
+    parseFingerprint,
+    unpackFromWire,
+} from '~/utils/transport/payload';
 import { createReceiverPeer } from '~/utils/transport/webrtc';
+import FingerprintDisplay from '~/components/fingerprint/FingerprintDisplay';
 import { type EncryptionDuration, encryptionDurationEstimates, formatDurationMs } from '~/enums/encryptionDuration';
 import styles from './styles.css?inline';
 
@@ -19,6 +25,7 @@ type ReceiveStatus =
     | 'connecting'
     | 'sender-missing'
     | 'waiting-for-send'
+    | 'awaiting-code'
     | 'sending'
     | 'preparing-keys'
     | 'decrypting'
@@ -36,7 +43,21 @@ export default component$(() => {
     const receivedText = useSignal<string>('');
     const verificationStatus = useSignal<'verified' | 'unsigned' | ''>('');
     const status = useSignal<ReceiveStatus>('connecting');
-    const expectedFingerprint = useSignal<string>('');
+    // OOB verification mode driven by the URL. `'compact'` means the link
+    // already carries the fingerprint; the other two mean the receiver has to
+    // type in the code the sender shared face-to-face / over the phone.
+    const fingerprintMode = useSignal<FingerprintFormat>('compact');
+    // Raw fingerprint bytes used for the actual signature check. Set from the
+    // URL `fp` (compact) or from the receiver's typed-in code (numeric/alpha).
+    const expectedFingerprintStore = useStore<{ bytes: NoSerialize<Uint8Array> | null }>({ bytes: null });
+    // Latest typed-in code, kept here so the input is reactive to validation.
+    const codeInput = useSignal<string>('');
+    // If a payload arrives before the receiver has entered the OOB code, hold
+    // it here and replay once the code is verified.
+    const pendingPayload = useSignal<string>('');
+    // Reference to the visible-task's handleIncoming so the OOB-code submit
+    // (defined outside the task) can replay a stashed payload.
+    const incomingRef = useStore<{ handle: NoSerialize<(serialized: string) => Promise<void>> | null }>({ handle: null });
     const participantCount = useSignal<number>(0);
     const senderPresent = useSignal<boolean>(false);
     // Live timer mirrored from the SendStarted broadcast. `startedAt` flips on
@@ -52,12 +73,24 @@ export default component$(() => {
 
     useVisibleTask$(({ track, cleanup }) => {
         track(() => roomId);
-        // Out-of-band trust anchor: if the URL we were given carries a
-        // fingerprint, every incoming transfer MUST be signed by the matching
-        // key. That's what upgrades "signature attached" to actual MITM
-        // resistance.
+        // Out-of-band trust anchor:
+        //   * `fp=<value>` in the URL → compact mode, fingerprint travels with
+        //     the link and is verified automatically.
+        //   * `fp-mode=numeric|alpha` → the link is intentionally clean; the
+        //     fingerprint must be entered manually from a code the sender
+        //     read out face-to-face / over the phone.
         const fp = loc.url.searchParams.get('fp');
-        expectedFingerprint.value = fp ?? '';
+        const fpMode = loc.url.searchParams.get('fp-mode');
+        if (fp) {
+            try {
+                expectedFingerprintStore.bytes = noSerialize(fingerprintBytesFromCompact(fp));
+            } catch {
+                /* malformed fp — leave bytes null and let the receiver see no-trust state */
+            }
+            fingerprintMode.value = 'compact';
+        } else if (fpMode === 'numeric' || fpMode === 'alpha') {
+            fingerprintMode.value = fpMode;
+        }
         const apiURL: string = import.meta.env.PUBLIC_API_URL || 'http://localhost:3000';
         const socket = io(apiURL);
         cleanup(() => {
@@ -112,6 +145,14 @@ export default component$(() => {
         });
 
         const handleIncoming = async (serialized: string) => {
+            // OOB-code mode: if the receiver hasn't typed in the verification
+            // code yet, stash the payload and surface a prompt instead of
+            // rejecting outright.
+            if (fingerprintMode.value !== 'compact' && !expectedFingerprintStore.bytes) {
+                pendingPayload.value = serialized;
+                status.value = 'awaiting-code';
+                return;
+            }
             status.value = 'decrypting';
             const privateKeys = receiverKeysStore.keys;
             if (!privateKeys) {
@@ -119,7 +160,7 @@ export default component$(() => {
                 status.value = senderPresent.value ? 'waiting-for-send' : 'sender-missing';
                 return;
             }
-            const unpacked = await unpackFromWire(serialized, expectedFingerprint.value || null);
+            const unpacked = await unpackFromWire(serialized, expectedFingerprintStore.bytes ?? null);
             if (!unpacked.ok) {
                 status.value = 'rejected';
                 transferTimer.startedAt = 0;
@@ -130,6 +171,17 @@ export default component$(() => {
                         notifyError('Rejected: sender did not sign this transfer (possible MITM)');
                         break;
                     case 'fingerprint-mismatch':
+                        // Re-enter mode: most likely the receiver mistyped the
+                        // OOB code. Keep the stashed payload, clear the bytes,
+                        // and drop back to 'awaiting-code' so the input
+                        // re-enables and the user can try again.
+                        if (fingerprintMode.value !== 'compact') {
+                            pendingPayload.value = serialized;
+                            expectedFingerprintStore.bytes = null;
+                            status.value = 'awaiting-code';
+                            notifyError('Code did not match the sender — double-check and try again');
+                            return;
+                        }
                         notifyError('Rejected: signing key does not match the room URL (possible MITM)');
                         break;
                     case 'signature-invalid':
@@ -140,6 +192,8 @@ export default component$(() => {
                 }
                 return;
             }
+            // Decryption succeeded — drop any stashed copy.
+            pendingPayload.value = '';
             const payload = unpacked.payload;
             const decryptOptions = [...payload.layers].reverse().map((layer: any) => {
                 switch (layer.type) {
@@ -211,6 +265,7 @@ export default component$(() => {
         // Listeners are all wired up — safe to join now.
         socket.emit(SocketEventTypes.JoinRoom, { roomId: loc.params.roomId });
         socketStore.socket = noSerialize(socket);
+        incomingRef.handle = noSerialize(handleIncoming);
 
         // 250 ms tick that drives elapsed/remaining text in the timer card.
         const interval = window.setInterval(() => {
@@ -235,10 +290,35 @@ export default component$(() => {
         status.value = senderPresent.value ? 'waiting-for-send' : 'sender-missing';
     });
 
+    const handleSubmitCode$ = $(() => {
+        const raw = codeInput.value.trim();
+        if (!raw) {
+            notifyError('Enter the code the sender shared with you');
+            return;
+        }
+        const bytes = parseFingerprint(raw, fingerprintMode.value);
+        if (!bytes) {
+            notifyError(
+                fingerprintMode.value === 'numeric'
+                    ? 'That does not look like a 20-digit numeric code'
+                    : 'That does not look like a 16-character code',
+            );
+            return;
+        }
+        expectedFingerprintStore.bytes = noSerialize(bytes);
+        notifySuccess('Code accepted — verifying transfer');
+        if (pendingPayload.value && incomingRef.handle) {
+            const stashed = pendingPayload.value;
+            pendingPayload.value = '';
+            incomingRef.handle(stashed);
+        }
+    });
+
     const statusLabel: Record<ReceiveStatus, string> = {
         connecting: 'Connecting to the room…',
         'sender-missing': 'Waiting for the sender to connect',
         'waiting-for-send': 'Connected — waiting for the sender to hit Send',
+        'awaiting-code': 'Transfer arrived — enter the verification code to continue',
         sending: 'Sender is encrypting and sending…',
         'preparing-keys': 'Generating decryption keys in your browser…',
         decrypting: 'Decrypting the cascade locally…',
@@ -249,6 +329,7 @@ export default component$(() => {
         connecting: 'dot dot--info dot--pulse',
         'sender-missing': 'dot dot--warn',
         'waiting-for-send': 'dot dot--ok dot--pulse',
+        'awaiting-code': 'dot dot--warn dot--pulse',
         sending: 'dot dot--info dot--pulse',
         'preparing-keys': 'dot dot--info dot--pulse',
         decrypting: 'dot dot--info dot--pulse',
@@ -278,10 +359,73 @@ export default component$(() => {
                 </div>
             </section>
 
-            {expectedFingerprint.value ? (
-                <p class="callout callout--neutral">
-                    <strong>Pinned signing key:</strong> <code class="mono break">{expectedFingerprint.value}</code>
-                </p>
+            {fingerprintMode.value === 'compact' && expectedFingerprintStore.bytes ? (
+                <FingerprintDisplay bytes={expectedFingerprintStore.bytes} label="Pinned signing key" defaultFormat="compact" />
+            ) : fingerprintMode.value !== 'compact' ? (
+                <section class="surface stack">
+                    <div class="row">
+                        <strong>Verification code required</strong>
+                        {expectedFingerprintStore.bytes && <span class="badge badge--ok">Code entered</span>}
+                    </div>
+                    {!expectedFingerprintStore.bytes && (
+                        <p class="hint">
+                            The sender chose to keep the fingerprint <em>out</em> of the link. Ask them to read you the
+                            {fingerprintMode.value === 'numeric' ? ' numeric ' : ' alphanumeric '}
+                            code shown on their screen, type it below, and we'll use it to verify the signature on the transfer.
+                        </p>
+                    )}
+                    {!expectedFingerprintStore.bytes && (
+                        <form preventdefault:submit class="code-form" onSubmit$={handleSubmitCode$}>
+                            <input
+                                class={`code-input code-input--${fingerprintMode.value}`}
+                                placeholder={
+                                    fingerprintMode.value === 'numeric'
+                                        ? '12345-67890-12345-67890'
+                                        : 'K3R9-7XQ2-MN8P-AB42'
+                                }
+                                value={codeInput.value}
+                                onInput$={(_, el) => {
+                                    // Live format the code as the user types so it lines up
+                                    // with what the sender is reading off their screen.
+                                    if (fingerprintMode.value === 'numeric') {
+                                        const digits = el.value.replace(/\D/g, '').slice(0, 20);
+                                        const grouped = digits.replace(/(\d{5})(?=\d)/g, '$1-');
+                                        codeInput.value = grouped;
+                                        el.value = grouped;
+                                    } else {
+                                        const chars = el.value.replace(/[^0-9A-Za-z]/g, '').toUpperCase().slice(0, 16);
+                                        const grouped = chars.replace(/(.{4})(?=.)/g, '$1-');
+                                        codeInput.value = grouped;
+                                        el.value = grouped;
+                                    }
+                                }}
+                                autoComplete="off"
+                                spellcheck={false}
+                                inputMode={fingerprintMode.value === 'numeric' ? 'numeric' : 'text'}
+                                aria-label={fingerprintMode.value === 'numeric' ? 'Numeric verification code' : 'Alphanumeric verification code'}
+                                maxLength={fingerprintMode.value === 'numeric' ? 23 : 19}
+                            />
+                            <Button type="submit" variant="secondary">
+                                Verify
+                            </Button>
+                        </form>
+                    )}
+                    {expectedFingerprintStore.bytes && (
+                        <div class="verified-block">
+                            <span class="verified-block__check" aria-hidden="true">
+                                ✓
+                            </span>
+                            <div class="verified-block__body">
+                                <span class="verified-block__label">Verified code</span>
+                                <code class="verified-block__value">{codeInput.value}</code>
+                                <span class="verified-block__hint">
+                                    Incoming transfers will be checked against this fingerprint. If the signature on a payload doesn't
+                                    match, the transfer is rejected.
+                                </span>
+                            </div>
+                        </div>
+                    )}
+                </section>
             ) : (
                 <p class="callout callout--warn">
                     No signing fingerprint in the URL — transfers will be accepted as unsigned. Ask the sender to enable signing for

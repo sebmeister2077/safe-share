@@ -34,6 +34,12 @@ function toBase64Url(bytes: Uint8Array): string {
     return toBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+function fromBase64Url(value: string): Uint8Array {
+    const b64 = value.replace(/-/g, '+').replace(/_/g, '/');
+    const padLen = (4 - (b64.length % 4)) % 4;
+    return fromBase64(b64 + '='.repeat(padLen));
+}
+
 // Serializes a payload to a JSON string, encoding every binary value as base64
 // so the format survives both transports unchanged.
 export function serializePayload(payload: WirePayload): string {
@@ -58,6 +64,162 @@ export function deserializePayload(serialized: string): WirePayload {
 export async function fingerprintForPublicKey(publicKey: Uint8Array): Promise<string> {
     const digest = await crypto.subtle.digest('SHA-256', publicKey as BufferSource);
     return toBase64Url(new Uint8Array(digest).slice(0, 16));
+}
+
+// Same digest as `fingerprintForPublicKey` but exposes the raw 16 bytes so
+// callers can render the fingerprint in alternate human-friendly formats
+// (numeric for voice readout, Crockford base32 for short alphanumeric, etc.).
+export async function fingerprintBytesForPublicKey(publicKey: Uint8Array): Promise<Uint8Array> {
+    const digest = await crypto.subtle.digest('SHA-256', publicKey as BufferSource);
+    return new Uint8Array(digest).slice(0, 16);
+}
+
+// Reverses the base64url canonical fingerprint (the form used in the URL) back
+// to its raw bytes so the receive page can re-render it in any display format.
+export function fingerprintBytesFromCompact(compact: string): Uint8Array {
+    return fromBase64Url(compact);
+}
+
+export type FingerprintFormat = 'compact' | 'numeric' | 'alpha';
+
+// Crockford base32 — digits + uppercase letters minus I, L, O, U. Designed
+// for human transcription: case-insensitive, no ambiguous characters.
+const CROCKFORD_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+// 8 bytes / 64 bits — preimage cost 2^64. Padded to 20 digits (max value of
+// 2^64-1). Grouped 5-5-5-5 for easier readout.
+function bytesToNumeric(bytes: Uint8Array): string {
+    let n = 0n;
+    for (let i = 0; i < 8; i++) n = (n << 8n) | BigInt(bytes[i] ?? 0);
+    return n.toString().padStart(20, '0').replace(/(\d{5})(?=\d)/g, '$1-');
+}
+
+// 10 bytes / 80 bits → exactly 16 base32 chars. Grouped 4-4-4-4.
+function bytesToAlpha(bytes: Uint8Array): string {
+    let bitBuffer = 0;
+    let bitCount = 0;
+    let out = '';
+    for (let i = 0; i < 10; i++) {
+        bitBuffer = ((bitBuffer << 8) | (bytes[i] ?? 0)) >>> 0;
+        bitCount += 8;
+        while (bitCount >= 5) {
+            bitCount -= 5;
+            out += CROCKFORD_ALPHABET[(bitBuffer >>> bitCount) & 0x1f];
+        }
+    }
+    return out.replace(/(.{4})(?=.)/g, '$1-');
+}
+
+export function formatFingerprint(bytes: Uint8Array, format: FingerprintFormat): string {
+    switch (format) {
+        case 'compact':
+            return toBase64Url(bytes);
+        case 'numeric':
+            return bytesToNumeric(bytes);
+        case 'alpha':
+            return bytesToAlpha(bytes);
+    }
+}
+
+// How many bytes of the fingerprint each format actually carries. Numeric
+// trades length for digits-only and ends up at 64 bits; alpha keeps 80 bits;
+// compact carries the full 128-bit prefix used in the canonical URL form.
+export const fingerprintByteLengthByFormat: Record<FingerprintFormat, number> = {
+    compact: 16,
+    numeric: 8,
+    alpha: 10,
+};
+
+// Crockford base32 substitutions: I/L → 1, O → 0. U is reserved (skipped on
+// encode) but accepted as V on decode for tolerance. Case-insensitive.
+const CROCKFORD_DECODE: Record<string, number> = (() => {
+    const table: Record<string, number> = {};
+    for (let i = 0; i < CROCKFORD_ALPHABET.length; i++) {
+        const ch = CROCKFORD_ALPHABET[i];
+        table[ch] = i;
+        table[ch.toLowerCase()] = i;
+    }
+    table['I'] = 1; table['i'] = 1;
+    table['L'] = 1; table['l'] = 1;
+    table['O'] = 0; table['o'] = 0;
+    table['U'] = table['V']; table['u'] = table['V'];
+    return table;
+})();
+
+function numericToBytes(input: string): Uint8Array | null {
+    const digits = input.replace(/\D/g, '');
+    if (digits.length === 0 || digits.length > 20) return null;
+    let n: bigint;
+    try {
+        n = BigInt(digits);
+    } catch {
+        return null;
+    }
+    const max = (1n << 64n) - 1n;
+    if (n > max || n < 0n) return null;
+    const out = new Uint8Array(8);
+    for (let i = 7; i >= 0; i--) {
+        out[i] = Number(n & 0xffn);
+        n >>= 8n;
+    }
+    return out;
+}
+
+function alphaToBytes(input: string): Uint8Array | null {
+    const cleaned = input.replace(/[^0-9A-Za-z]/g, '');
+    if (cleaned.length !== 16) return null;
+    let bitBuffer = 0;
+    let bitCount = 0;
+    const out = new Uint8Array(10);
+    let written = 0;
+    for (const ch of cleaned) {
+        const v = CROCKFORD_DECODE[ch];
+        if (v === undefined) return null;
+        bitBuffer = ((bitBuffer << 5) | v) >>> 0;
+        bitCount += 5;
+        if (bitCount >= 8) {
+            bitCount -= 8;
+            if (written >= out.length) return null;
+            out[written++] = (bitBuffer >>> bitCount) & 0xff;
+        }
+    }
+    if (written !== out.length) return null;
+    return out;
+}
+
+// Reverses `formatFingerprint`. Returns the raw bytes a sender's fingerprint
+// would have at the given format, or `null` if the input is malformed/wrong
+// length. Whitespace, dashes, and (for alpha) Crockford-equivalent characters
+// are all tolerated so the user can transcribe by ear.
+export function parseFingerprint(input: string, format: FingerprintFormat): Uint8Array | null {
+    const trimmed = input.trim();
+    if (!trimmed) return null;
+    switch (format) {
+        case 'compact':
+            try {
+                const bytes = fromBase64Url(trimmed);
+                return bytes.length === 16 ? bytes : null;
+            } catch {
+                return null;
+            }
+        case 'numeric':
+            return numericToBytes(trimmed);
+        case 'alpha':
+            return alphaToBytes(trimmed);
+    }
+}
+
+// Compare a public key's full fingerprint against an expected prefix. The
+// expected bytes can be a partial prefix (8 bytes for numeric, 10 for alpha,
+// 16 for compact) — the comparison is over the leading bytes only, since the
+// shorter forms are deliberate truncations of the same digest.
+async function publicKeyMatchesFingerprintPrefix(publicKey: Uint8Array, expected: Uint8Array): Promise<boolean> {
+    const full = await fingerprintBytesForPublicKey(publicKey);
+    if (expected.length === 0 || expected.length > full.length) return false;
+    for (let i = 0; i < expected.length; i++) {
+        if (full[i] !== expected[i]) return false;
+    }
+    return true;
 }
 
 // Persists the sender's Dilithium signing identity for the current room into
@@ -120,9 +282,11 @@ export type UnpackedWire =
     | { ok: false; reason: 'downgrade' | 'fingerprint-mismatch' | 'signature-invalid' | 'malformed' };
 
 // Reverses `packForWire`. If `expectedFingerprint` is provided, the wire data
-// MUST be signed and the public key MUST match — that's what defeats an active
-// MITM, since the fingerprint travelled out of band via the room URL.
-export async function unpackFromWire(serialized: string, expectedFingerprint: string | null): Promise<UnpackedWire> {
+// MUST be signed and the public key's fingerprint MUST start with those bytes
+// — that's what defeats an active MITM. The expected bytes can be the full
+// 16-byte prefix (URL form) or a shorter prefix (numeric / alpha forms read
+// out-of-band by the user).
+export async function unpackFromWire(serialized: string, expectedFingerprint: Uint8Array | null): Promise<UnpackedWire> {
     let outer: any;
     try {
         outer = JSON.parse(serialized, (_key, value) => {
@@ -138,7 +302,7 @@ export async function unpackFromWire(serialized: string, expectedFingerprint: st
     if (!outer || typeof outer !== 'object') return { ok: false, reason: 'malformed' };
 
     if (!outer.signed) {
-        if (expectedFingerprint) return { ok: false, reason: 'downgrade' };
+        if (expectedFingerprint && expectedFingerprint.length > 0) return { ok: false, reason: 'downgrade' };
         if (typeof outer.inner !== 'string') return { ok: false, reason: 'malformed' };
         try {
             return { ok: true, payload: deserializePayload(outer.inner), verified: false };
@@ -153,9 +317,9 @@ export async function unpackFromWire(serialized: string, expectedFingerprint: st
         return { ok: false, reason: 'malformed' };
     }
 
-    if (expectedFingerprint) {
-        const actual = await fingerprintForPublicKey(publicKey);
-        if (actual !== expectedFingerprint) return { ok: false, reason: 'fingerprint-mismatch' };
+    if (expectedFingerprint && expectedFingerprint.length > 0) {
+        const matches = await publicKeyMatchesFingerprintPrefix(publicKey, expectedFingerprint);
+        if (!matches) return { ok: false, reason: 'fingerprint-mismatch' };
     }
 
     const dilithium = await getDilithium();

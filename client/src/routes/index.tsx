@@ -6,7 +6,7 @@ export default component$(() => {
     return (
         <div class="mx-auto flex max-w-3xl flex-col gap-10 p-6 text-white sm:p-10">
             <Hero />
-            <FlowDiagram />
+            {/* <FlowDiagram /> */}
             <FeatureCards />
             <StrengthTable />
             <PrivacyNote />
