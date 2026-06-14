@@ -12,7 +12,7 @@ import { EncryptionTypes } from '~/enums/encryptionTypes';
 import { prepareKeygens } from '~/utils/encryption/prepareKeyGens';
 import { SECOND_MS } from '~/constants/time';
 import { encryptionsThatRequireInput, EncryptionTypesThatRequireInputs } from '~/utils/encryption/handlePrepareEncription';
-import { deserializePayload } from '~/utils/transport/payload';
+import { unpackFromWire } from '~/utils/transport/payload';
 import { createReceiverPeer } from '~/utils/transport/webrtc';
 
 export default component$(() => {
@@ -21,6 +21,7 @@ export default component$(() => {
     const inputSignal = useSignal<string>('hi');
     const receiverKeysStore = useStore<{ keys: NoSerialize<Record<number, unknown>> | null }>({ keys: null });
     const receivedText = useSignal<string>('');
+    const verificationStatus = useSignal<'verified' | 'unsigned' | ''>('');
     const nav = useNavigate();
     const { roomId } = loc.params;
 
@@ -34,6 +35,10 @@ export default component$(() => {
         // }
         // console.log(code);
         track(() => roomId);
+        // Out-of-band trust anchor: if the URL we were given carries a fingerprint,
+        // every incoming transfer MUST be signed by the matching key. That's what
+        // upgrades "signature attached" into actual MITM resistance.
+        const expectedFingerprint = loc.url.searchParams.get('fp');
         const apiURL: string = import.meta.env.PUBLIC_API_URL || 'http://localhost:3000';
         console.log('🚀 ~ apiURL:', apiURL);
         const socket = io(apiURL);
@@ -51,7 +56,24 @@ export default component$(() => {
                 notifyError('Received data before the keys were ready');
                 return;
             }
-            const payload = deserializePayload(serialized);
+            const unpacked = await unpackFromWire(serialized, expectedFingerprint);
+            if (!unpacked.ok) {
+                switch (unpacked.reason) {
+                    case 'downgrade':
+                        notifyError('Rejected: sender did not sign this transfer (possible MITM)');
+                        break;
+                    case 'fingerprint-mismatch':
+                        notifyError('Rejected: signing key does not match the room URL (possible MITM)');
+                        break;
+                    case 'signature-invalid':
+                        notifyError('Rejected: signature is invalid (data was tampered with)');
+                        break;
+                    default:
+                        notifyError('Received malformed data');
+                }
+                return;
+            }
+            const payload = unpacked.payload;
             // Decrypt the cascade in reverse, supplying the locally-held private key for each KEM layer.
             const decryptOptions = [...payload.layers].reverse().map((layer: any) => {
                 switch (layer.type) {
@@ -76,7 +98,8 @@ export default component$(() => {
                 return;
             }
             receivedText.value = new TextDecoder().decode(decrypted);
-            notifySuccess('Received a secret');
+            verificationStatus.value = unpacked.verified ? 'verified' : 'unsigned';
+            notifySuccess(unpacked.verified ? 'Received a verified secret' : 'Received a secret (unsigned)');
         };
 
         // Preferred transport: answer the sender's WebRTC offer and receive over the data channel.
@@ -118,6 +141,12 @@ export default component$(() => {
     return (
         <div class="flex flex-col gap-6 p-8 text-white">
             <h2>Received secret</h2>
+            {verificationStatus.value === 'verified' && (
+                <p class="text-sm text-green-400">Signature verified — sender matches the room URL fingerprint.</p>
+            )}
+            {verificationStatus.value === 'unsigned' && (
+                <p class="text-sm text-yellow-400">Unsigned transfer — confidential, but sender identity not verified.</p>
+            )}
             {receivedText.value ? (
                 <pre class="whitespace-pre-wrap break-words rounded bg-black/30 p-4">{receivedText.value}</pre>
             ) : (

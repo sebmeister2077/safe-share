@@ -16,7 +16,7 @@ import { EncryptionTypes, getTextForEncriptionType } from '~/enums/encryptionTyp
 import styles from './styles.css?inline';
 import { SocketEventTypes } from '~/enums/SocketEventTypes';
 import { encryptData, EncryptDataInput, encryptMultipleTimes } from '~/utils/encryption/encryptData';
-import { getHpkeSuite } from '~/utils/encryption/cryptoLazy';
+import { getDilithium, getHpkeSuite } from '~/utils/encryption/cryptoLazy';
 import { decryptData } from '~/utils/encryption/decryptData';
 import { nanoid } from 'nanoid';
 import RadioInput from '~/components/inputs/RadioInput';
@@ -37,7 +37,7 @@ import {
 } from '~/utils/encryption/handlePrepareEncription';
 import { MINUTE_MS } from '~/constants/time';
 import { encodeData } from '~/utils/encryption/encodeData';
-import { serializePayload } from '~/utils/transport/payload';
+import { fingerprintForPublicKey, packForWire, type SignerKeys } from '~/utils/transport/payload';
 import { createSenderPeer } from '~/utils/transport/webrtc';
 
 const encryptions = Object.values(EncryptionTypes).filter(Number.isInteger) as EncryptionTypes[];
@@ -48,6 +48,13 @@ export default component$(() => {
         socket: null,
         channel: null,
     });
+    // Sender's signing identity. Generated on mount so it's ready by the time the
+    // user copies the URL or sends the payload. The fingerprint travels in the
+    // room URL out of band, which is what makes the signature an actual MITM
+    // defence rather than a self-signed rubber stamp.
+    const signerStore = useStore<{ keys: NoSerialize<SignerKeys> | null }>({ keys: null });
+    const fingerprint = useSignal<string>('');
+    const signingEnabled = useSignal<boolean>(true);
     const { roomId } = loc.params;
 
     useVisibleTask$(({ track, cleanup }) => {
@@ -69,6 +76,15 @@ export default component$(() => {
 
         socket.emit(SocketEventTypes.JoinRoom, { roomId: loc.params.roomId });
         socketStore.socket = noSerialize(socket);
+
+        // Eagerly generate the Dilithium signing keypair (~3s) so the user isn't
+        // waiting on it when they click Send.
+        (async () => {
+            const dilithium = await getDilithium();
+            const keys = (await dilithium.keyPair()) as SignerKeys;
+            signerStore.keys = noSerialize(keys);
+            fingerprint.value = await fingerprintForPublicKey(keys.publicKey);
+        })();
 
         socket.on(SocketEventTypes.UserConnected, function (otherId) {
             console.log(`another user connected  otherId:${otherId}  myId:${socket.id}`);
@@ -151,10 +167,18 @@ export default component$(() => {
                     return;
                 }
 
-                const serialized = serializePayload({
-                    encryptedData: result.encryptedData,
-                    layers: result.otherReturned as unknown as any[],
-                });
+                const signer = signingEnabled.value ? (signerStore.keys ?? null) : null;
+                if (signingEnabled.value && !signer) {
+                    notifyError('Signing keypair is not ready yet');
+                    return;
+                }
+                const serialized = await packForWire(
+                    {
+                        encryptedData: result.encryptedData,
+                        layers: result.otherReturned as unknown as any[],
+                    },
+                    signer,
+                );
 
                 const channel = socketStore.channel;
                 if (channel && channel.readyState === 'open') {
@@ -172,7 +196,12 @@ export default component$(() => {
 
     const handleCopyRoomClick$ = $(() => {
         const code = nanoid();
-        const url = loc.url.href.replace('share', 'receive') + `?code=${code}`;
+        let url = loc.url.href.replace('share', 'receive') + `?code=${code}`;
+        // When signing is on, bake the signing-key fingerprint into the URL so the
+        // receiver can refuse any transfer not signed by this exact keypair.
+        if (signingEnabled.value && fingerprint.value) {
+            url += `&fp=${encodeURIComponent(fingerprint.value)}`;
+        }
         const body: CreateRoomDto = { roomId, useOneTimeCodes: false };
 
         socketStore.socket?.emit(SocketEventTypes.CreateRoomCode, body);
@@ -185,6 +214,15 @@ export default component$(() => {
         <form preventdefault:submit class="flex flex-col gap-6 p-8 text-white" onSubmit$={handleSendContentsSubmit$}>
             <TextAreaInput name="text" label="Write your secret text here" defaultValue="Test encryption sending" />
             <SelectInput name="encryptionDuration" label="Encryption Duration" values={encryptionDurationsList} />
+            <label class="flex items-center gap-2">
+                <input type="checkbox" checked={signingEnabled.value} onChange$={(_, el) => (signingEnabled.value = el.checked)} />
+                <span>Verify signatures (recommended) — protects against active man-in-the-middle</span>
+            </label>
+            {signingEnabled.value && (
+                <p class="text-sm opacity-70">
+                    Signing key fingerprint: <code>{fingerprint.value || 'generating…'}</code>
+                </p>
+            )}
             <Button type="submit">Send Contents</Button>
             <Button onClick$={handleCopyRoomClick$}>Copy room to clipboard</Button>
         </form>
