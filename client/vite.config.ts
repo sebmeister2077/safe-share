@@ -12,5 +12,13 @@ export default defineConfig(() => {
                 'Cache-Control': 'public, max-age=600',
             },
         },
+        // @oqs/liboqs-js wrappers do `import('../../../../dist/<algo>.min.js')` at
+        // runtime. Vite's dep pre-bundler flattens those wrappers into
+        // node_modules/.vite/deps and the relative path no longer resolves to
+        // the package's real `dist/`. Excluding it keeps the source files served
+        // from their original location so the dynamic imports work.
+        optimizeDeps: {
+            exclude: ['@oqs/liboqs-js'],
+        },
     };
 });

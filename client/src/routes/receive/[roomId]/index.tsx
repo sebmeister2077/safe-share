@@ -202,6 +202,8 @@ export default component$(() => {
                     case EncryptionTypes.ntru:
                     case EncryptionTypes.crystalsKyber:
                     case EncryptionTypes.mceliece:
+                    case EncryptionTypes.hqc:
+                    case EncryptionTypes.frodokem:
                         return {
                             type: layer.type,
                             cypherText: new Uint8Array(layer.cypherText),

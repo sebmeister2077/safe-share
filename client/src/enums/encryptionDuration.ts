@@ -23,6 +23,10 @@ export const algorithmSenderCostMs: Record<EncryptionTypes, number> = {
     [EncryptionTypes.mceliece]: 200,      // sender encrypt only; receiver keygen is the slow part (4–19 s)
     [EncryptionTypes.sphincs]: 14000,     // measured 6–7 s sign in Node WASM; ~12–15 s in-browser cold
     [EncryptionTypes.supersphincs]: 14000, // same SPHINCS+ cost + negligible Ed25519/SHA-512 wrap
+    // liboqs-js WASM, Node bench × ~2 for browser cold start. See scripts/bench-pq.mjs.
+    [EncryptionTypes.mayo]: 70,           // 14 ms keygen + 19 ms sign (Node) → ~70 ms in browser
+    [EncryptionTypes.hqc]: 200,           // 91 ms encap (Node) → ~180 ms in browser + ~20 ms AES wrap
+    [EncryptionTypes.frodokem]: 60,       // 26 ms encap (Node) → ~50 ms in browser + ~10 ms AES wrap
 };
 
 // Cost paid before the cascade starts: the receiver has to generate keypairs
@@ -31,23 +35,23 @@ export const algorithmSenderCostMs: Record<EncryptionTypes, number> = {
 // schemes run on the SENDER — the receiver does not generate extra keys for
 // those, so UltraHigh receiver cost equals High.
 export const receiverKeygenCostMs: Record<EncryptionDuration, number> = {
-    [EncryptionDuration.Fast]: 4350,
-    [EncryptionDuration.Medium]: 6350,
-    [EncryptionDuration.High]: 24000,
-    [EncryptionDuration.UltraHigh]: 24000,
+    [EncryptionDuration.Fast]: 4400,      // + ~50 ms FrodoKEM-976 keygen on top of existing 3 KEMs
+    [EncryptionDuration.Medium]: 6500,    // + ~100 ms HQC-256 keygen on top of Fast tier
+    [EncryptionDuration.High]: 24150,     // McEliece dominates; HQC/Frodo deltas are negligible here
+    [EncryptionDuration.UltraHigh]: 24150,
 };
 
 // Rough per-tier wall-clock estimates surfaced in the picker.
 export const encryptionDurationEstimates: Record<EncryptionDuration, string> = {
-    [EncryptionDuration.Fast]: "~4 sec",
-    [EncryptionDuration.Medium]: "~4-8 sec",
-    [EncryptionDuration.High]: "~16-40 sec",
+    [EncryptionDuration.Fast]: "~5 sec",
+    [EncryptionDuration.Medium]: "~7-10 sec",
+    [EncryptionDuration.High]: "~24-40 sec",
     [EncryptionDuration.UltraHigh]: "~50-90 sec",
 };
 
 export const encryptionDurationDescriptions: Record<EncryptionDuration, string> = {
-    [EncryptionDuration.Fast]: "Lattice + hybrid public-key (Kyber, NTRU, HPKE, Falcon, SuperDilithium).",
-    [EncryptionDuration.Medium]: "Adds Dilithium Crystals on top of the Fast cascade.",
+    [EncryptionDuration.Fast]: "Lattice + multivariate + hybrid PKE (Kyber, NTRU, FrodoKEM, HPKE, Falcon, MAYO, SuperDilithium).",
+    [EncryptionDuration.Medium]: "Adds Dilithium Crystals and HQC (code-based KEM) on top of the Fast cascade.",
     [EncryptionDuration.High]: "Adds Classic McEliece — slow keygen, very strong KEM.",
     [EncryptionDuration.UltraHigh]: "Adds SPHINCS+ and SuperSPHINCS — hash-based, very slow.",
 };
@@ -76,16 +80,21 @@ export const encryptionDurationsList: SelectValue<EncryptionDuration>[] = [
 ];
 
 export const encryptionDurationMappings = {
-    // < 500 ms — lattice KEMs and signatures with cheap keygen/encrypt
+    // < 500 ms — lattice/multivariate KEMs and signatures with cheap keygen/encrypt
     [EncryptionDuration.Fast]: [
         EncryptionTypes.superdilithium, // 100ms keygen, 2-10ms enc/dec
         EncryptionTypes.hpkeJs,         // 8ms keygen, 0.01ms enc
         EncryptionTypes.falcon,         // ~100ms keygen, ~100ms enc/dec
         EncryptionTypes.ntru,           // 200ms keygen, ~20ms enc/dec
         EncryptionTypes.crystalsKyber,  // 20ms keygen, 500ms enc/dec
+        EncryptionTypes.frodokem,       // ~25ms keygen + encap; plain-LWE diversifier
+        EncryptionTypes.mayo,           // ~14ms keygen + 19ms sign; multivariate
     ] as const,
-    // < 5s — adds Dilithium Crystals (~3s keygen, 6ms enc/dec)
-    [EncryptionDuration.Medium]: [EncryptionTypes.dilithiumCrystals] as const,
+    // < 5s — adds Dilithium Crystals (~3s keygen, 6ms enc/dec) and HQC (code-based KEM)
+    [EncryptionDuration.Medium]: [
+        EncryptionTypes.dilithiumCrystals,
+        EncryptionTypes.hqc,            // ~50ms keygen + 90ms encap; quasi-cyclic codes
+    ] as const,
     // adds Classic McEliece — keygen 4-19s, enc/dec ~200ms
     [EncryptionDuration.High]: [EncryptionTypes.mceliece] as const,
     // > 20s — adds SPHINCS+ and SuperSPHINCS — keygen 2-3s, enc/dec ~30s each

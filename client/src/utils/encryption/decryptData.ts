@@ -7,6 +7,7 @@ import {
     getFalcon,
     getHpkeSuite,
     getKyber1024,
+    getLiboqs,
     getMceliece,
     getNtru,
     getSphincs,
@@ -22,11 +23,12 @@ type ExtraData =
         | EncryptionTypes.superdilithium
         | EncryptionTypes.falcon
         | EncryptionTypes.dilithiumCrystals
+        | EncryptionTypes.mayo
     >
     | MakeConditionalType<{ privateKey: CryptoKey; enc: Uint8Array }, EncryptionTypes.hpkeJs>
     | MakeConditionalType<
         { privateKey: Uint8Array; cypherText: Uint8Array; iv: Uint8Array },
-        EncryptionTypes.ntru | EncryptionTypes.crystalsKyber | EncryptionTypes.mceliece
+        EncryptionTypes.ntru | EncryptionTypes.crystalsKyber | EncryptionTypes.mceliece | EncryptionTypes.hqc | EncryptionTypes.frodokem
     >;
 export const decryptData = $(async function (data: Uint8Array, opts: ExtraData): Promise<Uint8Array | null> {
     try {
@@ -110,6 +112,62 @@ export const decryptData = $(async function (data: Uint8Array, opts: ExtraData):
                 const encryptedData = await crypto.subtle.decrypt(algorithm, key, data as BufferSource);
 
                 return new Uint8Array(encryptedData);
+            }
+            case EncryptionTypes.hqc: {
+                const { privateKey, cypherText, iv } = opts;
+                const oqs = await getLiboqs();
+                const inst = await oqs.createHQC256();
+                try {
+                    const secret = inst.decapsulate(cypherText, privateKey);
+                    const algorithm: Parameters<typeof crypto.subtle.encrypt>[0] = {
+                        name: SUBTLE_ENCRYPTION_ALGORITHM,
+                        iv: iv as BufferSource,
+                    };
+                    // Mirror the SHA-256 derivation in encryptData (HQC ss = 64 B).
+                    const aesKeyBytes = await crypto.subtle.digest('SHA-256', secret as BufferSource);
+                    const key = await crypto.subtle.importKey('raw', aesKeyBytes, algorithm, false, ['decrypt']);
+                    const encryptedData = await crypto.subtle.decrypt(algorithm, key, data as BufferSource);
+                    return new Uint8Array(encryptedData);
+                } finally {
+                    inst.destroy();
+                }
+            }
+            case EncryptionTypes.frodokem: {
+                const { privateKey, cypherText, iv } = opts;
+                const oqs = await getLiboqs();
+                const inst = await oqs.createFrodoKEM976AES();
+                try {
+                    const secret = inst.decapsulate(cypherText, privateKey);
+                    const algorithm: Parameters<typeof crypto.subtle.encrypt>[0] = {
+                        name: SUBTLE_ENCRYPTION_ALGORITHM,
+                        iv: iv as BufferSource,
+                    };
+                    // Mirror the SHA-256 derivation in encryptData (FrodoKEM-976 ss = 24 B).
+                    const aesKeyBytes = await crypto.subtle.digest('SHA-256', secret as BufferSource);
+                    const key = await crypto.subtle.importKey('raw', aesKeyBytes, algorithm, false, ['decrypt']);
+                    const encryptedData = await crypto.subtle.decrypt(algorithm, key, data as BufferSource);
+                    return new Uint8Array(encryptedData);
+                } finally {
+                    inst.destroy();
+                }
+            }
+            case EncryptionTypes.mayo: {
+                const { publicKey } = opts;
+                if (data.byteLength < 4) return null;
+                const sigLen = new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(0, true);
+                if (sigLen + 4 > data.byteLength) return null;
+                const signature = data.subarray(4, 4 + sigLen);
+                const message = data.subarray(4 + sigLen);
+                const oqs = await getLiboqs();
+                const inst = await oqs.createMAYO5();
+                try {
+                    if (!inst.verify(message, signature, publicKey)) return null;
+                    // Return a freshly-allocated copy so callers can't accidentally
+                    // mutate the envelope buffer through the returned slice.
+                    return new Uint8Array(message);
+                } finally {
+                    inst.destroy();
+                }
             }
             default:
                 return null;

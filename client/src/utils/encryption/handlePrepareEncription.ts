@@ -12,12 +12,33 @@ export const encryptionsThatRequireInput = [
     EncryptionTypes.crystalsKyber,
     EncryptionTypes.mceliece,
     EncryptionTypes.hpkeJs,
+    EncryptionTypes.hqc,
+    EncryptionTypes.frodokem,
 ] as const;
+
+const requireInputSet = new Set<EncryptionTypes>(encryptionsThatRequireInput);
+
+// Walk the cumulative tier mappings and keep only the KEM-style algorithms
+// (the ones that need a receiver-supplied public key). Order is preserved so
+// the receiver returns its public keys in the same sequence the sender asked.
+function computeKemFetchList(duration: EncryptionDuration): EncryptionTypesThatRequireInputs[] {
+    const out: EncryptionTypesThatRequireInputs[] = [];
+    for (const tier of [
+        EncryptionDuration.Fast,
+        EncryptionDuration.Medium,
+        EncryptionDuration.High,
+        EncryptionDuration.UltraHigh,
+    ]) {
+        if (tier > duration) break;
+        for (const t of encryptionDurationMappings[tier]) {
+            if (requireInputSet.has(t)) out.push(t as EncryptionTypesThatRequireInputs);
+        }
+    }
+    return out;
+}
+
 export const handlePrepareEncryption = $(async function (signal: AbortSignal, encryptionDuration: EncryptionDuration, socket: Socket, roomId: string) {
-    const typesToBeFetched: TypesToBeFetched<typeof encryptionDuration> =
-        encryptionDuration >= EncryptionDuration.High
-            ? ([EncryptionTypes.hpkeJs, EncryptionTypes.ntru, EncryptionTypes.crystalsKyber, EncryptionTypes.mceliece] as const)
-            : ([EncryptionTypes.hpkeJs, EncryptionTypes.ntru, EncryptionTypes.crystalsKyber] as const);
+    const typesToBeFetched = computeKemFetchList(encryptionDuration) as TypesToBeFetched<typeof encryptionDuration>;
 
     const startedAt = performance.now();
     console.log(`[prepare] requesting ${typesToBeFetched.length} public keys from receiver…`);

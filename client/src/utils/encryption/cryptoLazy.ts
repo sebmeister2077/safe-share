@@ -54,6 +54,14 @@ export const getKyber1024 = async () => {
     return mod.Kyber1024;
 };
 
+// liboqs-js gives us HQC, FrodoKEM and MAYO via per-algorithm WASM modules.
+// We cache the top-level module import; the factory functions internally cache
+// their own WASM instantiation, so each create*() after the first is cheap.
+type LiboqsMod = typeof import('@oqs/liboqs-js');
+let liboqsPromise: Promise<LiboqsMod> | undefined;
+export const getLiboqs = (): Promise<LiboqsMod> =>
+    (liboqsPromise ??= import('@oqs/liboqs-js'));
+
 // HPKE suite is small but kept lazy so route navigation never has to evaluate it.
 let hpkeSuitePromise: Promise<CipherSuite> | undefined;
 export const getHpkeSuite = (): Promise<CipherSuite> => {

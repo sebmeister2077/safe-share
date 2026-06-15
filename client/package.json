@@ -22,6 +22,7 @@
     },
     "dependencies": {
         "@hpke/core": "^1.9.0",
+        "@oqs/liboqs-js": "^0.15.1",
         "@types/toastr": "^2.1.41",
         "crystals-kyber-js": "^0.3.1",
         "dilithium-crystals": "^1.0.6",

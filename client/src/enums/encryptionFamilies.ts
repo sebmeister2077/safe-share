@@ -25,27 +25,27 @@ export const encryptionFamilyMeta: Record<EncryptionFamily, FamilyMeta> = {
     [EncryptionFamily.Lattice]: {
         label: 'Lattice-based',
         blurb: 'Hard problems over module/NTRU lattices (LWE, SIS). NIST PQC primary track.',
-        wiki: 'https://en.wikipedia.org/wiki/Lattice-based_cryptography',
+        wiki: 'https://en.wikipedia.org/wiki/Post-quantum_cryptography#Lattice-based_cryptography',
     },
     [EncryptionFamily.HashBased]: {
         label: 'Hash-based',
         blurb: 'Security reduces to a collision-resistant hash. Conservative, large signatures.',
-        wiki: 'https://en.wikipedia.org/wiki/Hash-based_cryptography',
+        wiki: 'https://en.wikipedia.org/wiki/Post-quantum_cryptography#Hash-based_cryptography',
     },
     [EncryptionFamily.CodeBased]: {
         label: 'Code-based',
         blurb: 'Decoding random linear codes (McEliece). Decades of cryptanalysis, large keys.',
-        wiki: 'https://en.wikipedia.org/wiki/Code-based_cryptography',
+        wiki: 'https://en.wikipedia.org/wiki/Post-quantum_cryptography#Code-based_cryptography',
     },
     [EncryptionFamily.Multivariate]: {
         label: 'Multivariate',
         blurb: 'Solving systems of multivariate quadratic equations over finite fields.',
-        wiki: 'https://en.wikipedia.org/wiki/Multivariate_cryptography',
+        wiki: 'https://en.wikipedia.org/wiki/Post-quantum_cryptography#Multivariate_cryptography',
     },
     [EncryptionFamily.IsogenyBased]: {
         label: 'Isogeny-based',
         blurb: 'Walks on supersingular isogeny graphs. Compact keys; SIDH/SIKE were broken in 2022.',
-        wiki: 'https://en.wikipedia.org/wiki/Supersingular_isogeny_key_exchange',
+        wiki: 'https://en.wikipedia.org/wiki/Post-quantum_cryptography#Isogeny-based_cryptography',
     },
     [EncryptionFamily.Classical]: {
         label: 'Classical (pre-quantum)',
@@ -106,15 +106,30 @@ export const algorithmFamilies: Record<EncryptionTypes, AlgorithmClassification>
         role: 'Hybrid PKE',
         detail: 'HPKE (RFC 9180) — X25519 + HKDF + AES-GCM.',
     },
+    [EncryptionTypes.hqc]: {
+        families: [EncryptionFamily.CodeBased],
+        role: 'KEM',
+        detail: 'HQC-256 — quasi-cyclic codes; NIST round-4 backup KEM (selected 2025).',
+    },
+    [EncryptionTypes.frodokem]: {
+        families: [EncryptionFamily.Lattice],
+        role: 'KEM',
+        detail: 'FrodoKEM-976-AES — plain LWE (no ring/module structure); ISO standard.',
+    },
+    [EncryptionTypes.mayo]: {
+        families: [EncryptionFamily.Multivariate],
+        role: 'Signature',
+        detail: 'MAYO-5 — UOV-based multivariate signature; NIST additional-signatures round.',
+    },
 };
 
 // Full ordered list used to render the families panel — including ones the
 // project does not yet implement, so missing sectors are visible at a glance.
 export const allEncryptionFamilies: EncryptionFamily[] = [
     EncryptionFamily.Lattice,
+    EncryptionFamily.Multivariate,
     EncryptionFamily.HashBased,
     EncryptionFamily.CodeBased,
-    EncryptionFamily.Multivariate,
     EncryptionFamily.IsogenyBased,
     EncryptionFamily.Classical,
 ];
