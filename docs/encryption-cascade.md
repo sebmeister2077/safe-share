@@ -26,7 +26,28 @@ Tiers in [`encryptionDuration.ts`](../client/src/enums/encryptionDuration.ts) pi
 
 `getCascadingEncryptionTypesForDuration(tier)` returns the layer order. The cascade applies them in the returned order; the receiver reverses the array and decrypts in reverse.
 
-The cheapest layer goes innermost (closest to plaintext) and the heaviest outermost. This isn't strictly required — the cascade is order-invariant from a security standpoint — but it produces predictable size growth and lets us stop chunking early in `encryptMultipleTimes` if a layer fails.
+The cheapest layer goes innermost (closest to plaintext) and the heaviest outermost. This produces predictable size growth and lets us stop early in `encryptMultipleTimes` if a layer fails. Order is also bound into the **KEM combiner** transcript (below), so it is part of what the AEAD tags authenticate — an attacker cannot silently reorder or drop layers.
+
+## KEM combiner (HKDF)
+
+The KEM layers (`ntru`, `crystalsKyber`, `mceliece`, `hqc`, `frodokem`) do **not** each key their `AES-GCM` wrap from their own shared secret in isolation — that "naive cascade" only forces an attacker to break KEMs one at a time as they peel layers. Instead, [`kemCombiner.ts`](../client/src/utils/encryption/kemCombiner.ts) derives every KEM layer key from *all* shared secrets at once:
+
+```
+IKM        = label ‖ Σ_i ( type_i ‖ len(ss_i) ‖ ss_i )            // cascade order
+transcript = label ‖ |order| ‖ Σ order_j
+                   ‖ |kem|   ‖ Σ_i ( type_i ‖ len(ct_i) ‖ ct_i )
+salt       = SHA-256(transcript)
+key_i      = HKDF-Expand( HKDF-Extract(salt, IKM),
+                          label ‖ type_i ‖ i ‖ |kem|, 32 )
+```
+
+`WebCrypto` does Extract+Expand in a single `deriveBits({ name: 'HKDF', hash: 'SHA-256', salt, info })` call. The result:
+
+- **All-or-nothing.** Every `key_i` depends on every `ss_i`, so an attacker must break **all** KEMs before deriving any layer key.
+- **Transcript binding / downgrade resistance.** The salt covers the full algorithm list, its order, and every KEM ciphertext. Swapping the algorithm list or tampering with a KEM ciphertext changes the keys and every AES-GCM tag fails.
+- **Domain separation.** The HKDF `info` carries the layer type and index, so no two layers ever share a key.
+
+Keys are 32-byte AES-GCM with a fresh 12-byte nonce per layer. HPKE and the signature layers are **not** part of the combiner: HPKE is a self-contained RFC 9180 KEM+AEAD that already HKDFs its own secret, and signatures carry no shared secret. Versioning lives in the `label` (`safe-file-share/kem-combiner/v1`); bumping it deliberately invalidates older ciphertexts.
 
 ## What `encryptMultipleTimes` returns
 
@@ -52,9 +73,9 @@ const plaintext = await dencryptMultipleData(ciphertext, opts);
 
 For each layer, the matching `decryptData` branch:
 
-- KEM (Kyber/NTRU/McEliece/HQC/Frodo) — uses `cypherText` + `iv` + `privateKey` to recover an AEAD key, then AES-GCM-decrypts the layer payload.
+- KEM (Kyber/NTRU/McEliece/HQC/Frodo) — `dencryptMultipleData` first decapsulates **every** KEM layer's `cypherText` with the matching `privateKey` to recover all shared secrets, re-runs the same HKDF combiner to re-derive the per-layer keys, then AES-GCM-decrypts each KEM layer in reverse order. A single missing/mismatched secret (or any tampered KEM ciphertext) yields different keys and the AES-GCM tags fail.
 - HPKE — feeds the layer's `enc` ephemeral key plus the recipient `privateKey` into `@hpke/core` to open the AEAD.
-- Symmetric (AES/ChaCha) — uses the wrapping layer's recovered key.
+- Signature (Dilithium/Falcon/SPHINCS+/MAYO/…) — verifies and unwraps the signed envelope.
 
 A failure at any layer returns `null`; the UI surfaces "Failed to decrypt the received data".
 

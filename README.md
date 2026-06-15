@@ -60,7 +60,7 @@ The WebSocket (Socket.IO) server is always used for **signaling**: room lifecycl
 
 A key distinction the design enforces: **confidentiality** (KEM + symmetric cipher) and **authenticity** (signatures) are different jobs.
 
-- **Confidentiality — layered KEMs + AEAD.** Each selected Key Encapsulation Mechanism (Kyber/ML-KEM, NTRU, McEliece, HPKE) produces a shared secret with the receiver. Each secret is used (via Web Crypto `AES-GCM`) to encrypt the payload, and the layers are *cascaded* so an attacker must break every layer. The recommended hardening is to combine the KEM secrets with an HKDF-based **KEM combiner** rather than chaining naively.
+- **Confidentiality — layered KEMs + AEAD + HKDF combiner.** Each selected Key Encapsulation Mechanism (Kyber/ML-KEM, NTRU, McEliece, HQC, FrodoKEM) produces a shared secret with the receiver. Rather than keying each `AES-GCM` layer from its own secret in isolation, all KEM shared secrets are fed into an HKDF-based **KEM combiner** that derives a distinct per-layer key bound to *every* shared secret plus a transcript over the full algorithm list and every KEM ciphertext. An attacker must break **all** KEMs before they can peel even a single layer, and tampering with the algorithm list or any KEM ciphertext changes the derived keys (downgrade resistance). HPKE (RFC 9180) stays self-contained — it already derives its key via HKDF internally.
 - **Authenticity — one signature.** A single PQC signature scheme (ML-DSA/Dilithium or Falcon) signs the ciphertext so the receiver can verify it came from the sender untampered. *Cascading multiple signatures adds no confidentiality* — only one is needed for authenticity.
 - **User-selectable strength.** The user picks an "encryption duration" tier (Fast → Ultra High). Higher tiers add slower but independent algorithms.
 - **Self-test safety net.** Before a real transfer, each selected algorithm is exercised with a round-trip test; failing algorithms are dropped so a buggy library can never silently corrupt or weaken the transfer.
@@ -240,7 +240,7 @@ Firebase authentication, payments, saved user settings, anonymous-user toggle.
 ## Security considerations
 
 - **NAT traversal:** pure peer-to-peer fails behind symmetric NATs. A public **STUN** server enables most direct connections; a **TURN** server (e.g. coturn) would be needed for the hardest cases, otherwise the encrypted relay fallback is used.
-- **KEM combiner:** when combining multiple KEM secrets, use an HKDF-based combiner rather than XOR/naive chaining.
+- **KEM combiner:** implemented — multiple KEM secrets are combined with an HKDF-based combiner (transcript-bound, domain-separated per layer) rather than XOR/naive chaining. See [`client/src/utils/encryption/kemCombiner.ts`](client/src/utils/encryption/kemCombiner.ts).
 - **Large files:** the WebSocket relay buffers data in memory; large transfers should prefer the WebRTC path, with the relay capped to small payloads.
 - **This project has not been independently audited.** Do not rely on it for high-stakes secrets yet.
 

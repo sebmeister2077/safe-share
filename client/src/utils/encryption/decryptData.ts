@@ -14,6 +14,7 @@ import {
     getSuperDilithium,
     getSuperSphincs,
 } from './cryptoLazy';
+import { deriveCombinedKemKeys, isCombinerKemType, kemDecapsulate } from './kemCombiner';
 
 type ExtraData =
     | MakeConditionalType<
@@ -185,10 +186,59 @@ export const decodeText = $(function (encoded: Uint8Array): string {
 
 export const dencryptMultipleData = $(async function (data: Uint8Array, decriptionOptions: ExtraData[]): Promise<Uint8Array | null> {
     if (decriptionOptions.length === 0) return null;
+
+    // Options arrive outermost-first (the receiver reverses `payload.layers`).
+    // Recover the forward cascade order so the combiner transcript is rebuilt
+    // byte-for-byte the way the sender built it.
+    const forward = [...decriptionOptions].reverse();
+    const fullOrder = forward.map((o) => o.type);
+
+    // Phase 1 — recover every KEM shared secret, then re-derive the same
+    // combined AES keys the sender used. A failure here (wrong key, tampered
+    // ciphertext) collapses to a null result like any other decrypt failure.
+    const combinedKeyByForwardIndex = new Map<number, CryptoKey>();
+    try {
+        const kemLayers: { sharedSecret: Uint8Array; cypherText: Uint8Array; type: EncryptionTypes }[] = [];
+        const forwardIndexForKem: number[] = [];
+        for (let i = 0; i < forward.length; i++) {
+            const option = forward[i] as { type: EncryptionTypes; cypherText?: Uint8Array; privateKey?: Uint8Array };
+            if (!isCombinerKemType(option.type)) continue;
+            if (!option.cypherText || !(option.privateKey instanceof Uint8Array)) return null;
+            const sharedSecret = await kemDecapsulate(option.type, option.privateKey, option.cypherText);
+            kemLayers.push({ sharedSecret, cypherText: option.cypherText, type: option.type });
+            forwardIndexForKem.push(i);
+        }
+        if (kemLayers.length > 0) {
+            const keys = await deriveCombinedKemKeys(kemLayers, fullOrder);
+            forwardIndexForKem.forEach((fi, j) => combinedKeyByForwardIndex.set(fi, keys[j]));
+        }
+    } catch (e) {
+        console.error('Error deriving combined KEM keys', e);
+        return null;
+    }
+
+    // Phase 2 — unwrap from outermost to innermost. KEM layers use the combined
+    // key; everything else goes through the per-layer `decryptData`.
     let decrypted: Uint8Array | null = data;
-    for (const option of decriptionOptions) {
+    for (let i = forward.length - 1; i >= 0; i--) {
         if (decrypted == null) return null;
-        decrypted = await decryptData(decrypted, option);
+        const combinedKey = combinedKeyByForwardIndex.get(i);
+        if (combinedKey) {
+            const option = forward[i] as { type: EncryptionTypes; iv: Uint8Array };
+            try {
+                const plain: ArrayBuffer = await crypto.subtle.decrypt(
+                    { name: SUBTLE_ENCRYPTION_ALGORITHM, iv: option.iv as BufferSource },
+                    combinedKey,
+                    decrypted as BufferSource,
+                );
+                decrypted = new Uint8Array(plain);
+            } catch (e) {
+                console.error(`Error decrypting combined KEM layer: ${EncryptionTypes[option.type]}`, e);
+                return null;
+            }
+        } else {
+            decrypted = await decryptData(decrypted, forward[i]);
+        }
     }
     return decrypted;
 });

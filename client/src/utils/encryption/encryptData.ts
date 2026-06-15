@@ -13,6 +13,7 @@ import {
     getSuperDilithium,
     getSuperSphincs,
 } from './cryptoLazy';
+import { COMBINER_IV_BYTES, deriveCombinedKemKeys, isCombinerKemType, kemEncapsulate } from './kemCombiner';
 
 export type EncryptionOutput = {
     encryptedData: Uint8Array;
@@ -278,17 +279,51 @@ export const encryptMultipleTimes = async function <Options extends readonly ({ 
     otherReturned: ExtractMultipleEncryptionOutput<Options>;
 } | null> {
     if (encryptionOptions.length === 0) return null;
+    const total = encryptionOptions.length;
+    const fullOrder = encryptionOptions.map((o) => o.type);
+
+    // Phase 1 — KEM combiner setup. Encapsulation only needs the receiver's
+    // public key (it is data-independent), so every KEM layer is encapsulated
+    // up front. The combiner then derives one AES-GCM key per KEM layer that is
+    // bound to ALL shared secrets, so breaking a single KEM no longer peels a
+    // single layer — an attacker must break every KEM in the cascade.
+    const kemLayers: { index: number; type: EncryptionTypes; sharedSecret: Uint8Array; cypherText: Uint8Array }[] = [];
+    for (let index = 0; index < encryptionOptions.length; index++) {
+        const option = encryptionOptions[index];
+        if (!isCombinerKemType(option.type)) continue;
+        const recipientPublicKey = (option as { recipientPublicKey?: Uint8Array }).recipientPublicKey;
+        if (!recipientPublicKey) return null;
+        const { sharedSecret, cypherText } = await kemEncapsulate(option.type, recipientPublicKey);
+        kemLayers.push({ index, type: option.type, sharedSecret, cypherText });
+    }
+    const combinedKeys = kemLayers.length > 0 ? await deriveCombinedKemKeys(kemLayers, fullOrder) : [];
+    const combinedByIndex = new Map<number, { cypherText: Uint8Array; key: CryptoKey }>();
+    kemLayers.forEach((layer, j) => combinedByIndex.set(layer.index, { cypherText: layer.cypherText, key: combinedKeys[j] }));
+
+    // Phase 2 — wrap in cascade order. KEM layers use their combined key; HPKE
+    // and signature layers keep their existing self-contained handling.
     let encrypted = data;
     const extraData: Omit<EncryptionOutput, 'encryptedData'>[] = [];
-    const total = encryptionOptions.length;
     for (let index = 0; index < encryptionOptions.length; index++) {
         const option = encryptionOptions[index];
         onStep?.({ index, total, type: option.type, phase: 'before' });
-        const result = await encryptData(encrypted, option);
-        if (result == null) return null;
-        const { encryptedData, ...other } = result;
-        encrypted = encryptedData;
-        extraData.push(other);
+        const combined = combinedByIndex.get(index);
+        if (combined) {
+            const iv = crypto.getRandomValues(new Uint8Array(COMBINER_IV_BYTES));
+            const ct = await crypto.subtle.encrypt(
+                { name: SUBTLE_ENCRYPTION_ALGORITHM, iv: iv as BufferSource },
+                combined.key,
+                encrypted as BufferSource,
+            );
+            encrypted = new Uint8Array(ct);
+            extraData.push({ type: option.type, cypherText: combined.cypherText, iv } as Omit<EncryptionOutput, 'encryptedData'>);
+        } else {
+            const result = await encryptData(encrypted, option);
+            if (result == null) return null;
+            const { encryptedData, ...other } = result;
+            encrypted = encryptedData;
+            extraData.push(other);
+        }
         onStep?.({ index, total, type: option.type, phase: 'after' });
     }
     return { encryptedData: encrypted, otherReturned: extraData as any };

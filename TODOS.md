@@ -3,7 +3,7 @@
 
 ## Security / cryptography
 
--HKDF KEM combiner. Replace naive cascade chaining with an HKDF-based combiner over all KEM shared secrets (already called out as "recommended hardening" in the README; turning it into an issue/feature gives a concrete deliverable).
+-✅ HKDF KEM combiner. Replace naive cascade chaining with an HKDF-based combiner over all KEM shared secrets (already called out as "recommended hardening" in the README).
 
 
 -Ciphertext integrity envelope. Wrap each cascade layer with an explicit AEAD header (alg id, version, nonce, MAC) so a future broken layer can be detected and skipped instead of corrupting the entire stream silently.
