@@ -451,10 +451,7 @@ export default component$(() => {
                     progress.pct = Math.min(99, ((i + 1) / totalChunks) * 99);
                     progress.detail = `${formatBytes(end)} / ${formatBytes(ciphertext.byteLength)}`;
                 }
-                const endWire = await packForWire(
-                    packMetadataAsPayload({ ciphertextSha256, totalChunks }),
-                    signer,
-                );
+                const endWire = await packForWire(packMetadataAsPayload({ ciphertextSha256, totalChunks }), signer);
                 channel.send(packFileEndEnvelope(endWire));
                 cumulative += signingCost;
                 cumulative += sendingCost;
@@ -562,10 +559,7 @@ export default component$(() => {
         (shareMode.value === 'text' && !messageText.value.trim()) ||
         (shareMode.value === 'file' && (!fileSelected || !channelOpen));
 
-    const contentBytes =
-        shareMode.value === 'file'
-            ? fileMeta.size
-            : new TextEncoder().encode(messageText.value || '').length;
+    const contentBytes = shareMode.value === 'file' ? fileMeta.size : new TextEncoder().encode(messageText.value || '').length;
     const estimatedMs = estimateEncryptionDurationMs(selectedDuration.value, contentBytes);
     const baselineEstimate = encryptionDurationEstimates[selectedDuration.value];
     const willUseRelay = !channelOpen;
@@ -730,8 +724,8 @@ export default component$(() => {
                             </div>
                         )}
                         <p class="hint">
-                            Files are encrypted in your browser with the same cascade as text and streamed peer-to-peer over WebRTC.
-                            The relay is never used for files.
+                            Files are encrypted in your browser with the same cascade as text and streamed peer-to-peer over WebRTC. The
+                            relay is never used for files.
                         </p>
                     </div>
                 )}
@@ -802,11 +796,7 @@ export default component$(() => {
 
                 <div class="row gap">
                     <Button type="submit" disabled={sendDisabled || overRelayLimit}>
-                        {isEncrypting.value
-                            ? 'Encrypting & sending…'
-                            : shareMode.value === 'file'
-                              ? 'Send file'
-                              : 'Send Contents'}
+                        {isEncrypting.value ? 'Encrypting & sending…' : shareMode.value === 'file' ? 'Send file' : 'Send Contents'}
                     </Button>
                     {!isEncrypting.value && peerStatus.value === 'waiting' && (
                         <span class="muted small">Send is disabled until the receiver joins.</span>
@@ -817,9 +807,11 @@ export default component$(() => {
                     {!isEncrypting.value && peerStatus.value !== 'waiting' && shareMode.value === 'file' && !fileSelected && (
                         <span class="muted small">Pick a file to enable Send.</span>
                     )}
-                    {!isEncrypting.value && peerStatus.value !== 'waiting' && shareMode.value === 'file' && fileSelected && !channelOpen && (
-                        <span class="muted small">Waiting for the peer link before file send is allowed.</span>
-                    )}
+                    {!isEncrypting.value &&
+                        peerStatus.value !== 'waiting' &&
+                        shareMode.value === 'file' &&
+                        fileSelected &&
+                        !channelOpen && <span class="muted small">Waiting for the peer link before file send is allowed.</span>}
                     {!isEncrypting.value && peerStatus.value !== 'waiting' && shareMode.value === 'text' && messageText.value.trim() && (
                         <span class="muted small">
                             Estimated time for current message: {formatDurationMs(estimatedMs)}
@@ -827,9 +819,7 @@ export default component$(() => {
                         </span>
                     )}
                     {!isEncrypting.value && peerStatus.value !== 'waiting' && shareMode.value === 'file' && fileSelected && channelOpen && (
-                        <span class="muted small">
-                            Estimated time for this file: {formatDurationMs(estimatedMs)}
-                        </span>
+                        <span class="muted small">Estimated time for this file: {formatDurationMs(estimatedMs)}</span>
                     )}
                 </div>
             </form>

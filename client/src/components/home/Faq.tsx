@@ -11,12 +11,25 @@ const items: { q: string; a: string }[] = [
     },
     {
         q: 'Is there a size limit?',
-        a: 'No hard cap, but everything runs in the browser, so multi-hundred-MB transfers will spike CPU and memory. Stick to documents, secrets, and small files.',
+        a: 'No hard cap when using peer-to-peer, 1MB limit when using the relay, but everything runs in the browser, so multi-hundred-MB transfers will spike CPU and memory. Stick to documents, secrets, and small files.',
+    },
+    {
+        q: 'What about security?',
+        a: "The server only ever sees ciphertext, and the fingerprint in the URL lets the receiver confirm they got the right sender key. The payload is wrapped in a cascade of post-quantum algorithms from different mathematical families (lattice, code-based, hash-based, hybrid), so an attacker has to break every layer independently — and the whole thing is signed with Dilithium, so a malicious server can't swap in its own keys. TLS being broken in the future doesn't help an attacker either: that's exactly the harvest-now-decrypt-later scenario this is built for. The realistic weak link is your device or browser, not the crypto.",
+    },
+    {
+        q: 'What if I want to share with myself across devices?',
+        a: 'This is not really designed for that, but it should work if you open the same link on both devices at the same time. Just make sure to copy the link from one device to the other before opening it anywhere.',
+    },
+    {
+        q: 'What if i want to share a huge file?',
+        a: 'This tool is really meant for small secrets. For larger files you might want to encrypt the whole file using whatever tool you like, then share the decryption key with this.',
     },
     {
         q: 'Why does Ultra High take so long?',
         a: 'It adds SPHINCS+ and SuperSPHINCS, which are hash-based signatures with deliberately heavy signing. The receiver does the same keygen as High; the sender does much more work.',
     },
+
     {
         q: 'Why do I need a fingerprint AND a code?',
         a: "The code matches the two tabs in the room. The fingerprint binds the cascade to the sender's signing key so a malicious server cannot swap in its own.",
