@@ -37,6 +37,7 @@ import {
     getCascadingEncryptionTypesForDuration,
     encryptionsThatRequireInput,
 } from '~/utils/encryption/handlePrepareEncription';
+import EncryptionFamiliesPanel from '~/components/encryption-families';
 import { MINUTE_MS } from '~/constants/time';
 import { encodeData } from '~/utils/encryption/encodeData';
 import {
@@ -520,6 +521,8 @@ export default component$(() => {
                         selectedDuration.value = Number(target.value) as EncryptionDuration;
                     })}
                 />
+
+                <EncryptionFamiliesPanel duration={selectedDuration.value} />
 
                 <ToggleInput
                     checked={signingEnabled.value}
