@@ -1,7 +1,8 @@
 import { Module } from '@nestjs/common';
+import { AbuseControlService } from './abuse-control.service';
 import { RoomGateway } from './gateway';
 
 @Module({
-    providers: [RoomGateway],
+    providers: [RoomGateway, AbuseControlService],
 })
 export class GatewayModule { }

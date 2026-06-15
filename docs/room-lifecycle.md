@@ -14,6 +14,9 @@ type Room = {
   validCodes: Set<string>; // one-time access codes (currently always-valid; see useOneTimeCodes)
   codeCleanupTime?: number;
   useOneTimeCodes: boolean;
+  creatorIp: string;       // pinned at creation; used to roll back the per-IP room counter
+  createdAt: number;       // bounds total lifetime regardless of activity
+  lastActivityAt: number;  // refreshed on every in-room handler hit; drives idle-TTL
 };
 ```
 
@@ -90,3 +93,40 @@ No other handler size-checks because no other handler relays a user-controlled p
 ## Authorization
 
 `getCurrentUserRoom(client)` matches the socket id against either `senderId` or `receiverIds`. Every handler that mutates state or relays a payload checks this and throws `Unauthorized` if the socket is not a member. There is no token-based auth — membership is derived from the socket connection itself, gated by the share URL (which carries the room id and optionally a one-time code).
+
+## Abuse control
+
+The relay is a small, stateful in-memory service, so the threat model is *resource exhaustion* rather than data theft. Defences are layered, all coordinated by [`AbuseControlService`](../backend/src/gateway/abuse-control.service.ts) and configured in [`backend/src/constants/abuse.ts`](../backend/src/constants/abuse.ts):
+
+| Defence | Where | Default |
+| --- | --- | --- |
+| Per-IP simultaneous-connection cap | engine.io middleware (`io.use`) — rejected before a `Socket` is attached | 25 |
+| Per-IP active-room cap (as sender) | `CreateRoom` handler | 5 |
+| Global active-room cap | `CreateRoom` handler | 5,000 |
+| Per-room one-time-code cap | `CreateRoomCode` handler | 50 |
+| Per-event token-bucket rate limit | every `@SubscribeMessage` handler | per-event (see `EVENT_LIMITS`) |
+| Idle-room TTL | background sweeper | 30 min since last activity |
+| Max-lifetime TTL | background sweeper | 6 h since `createdAt` |
+| Orphan reclaim | background sweeper | sender disconnected and no receivers |
+| Engine.io frame size | gateway decorator | 16 MB |
+| Relay payload size | `SendRoom` handler | 3 MB (see [size-limits.md](size-limits.md)) |
+
+### Token-bucket rate limits
+
+Each event has its own bucket keyed by `socket.id|event`. Buckets are shaped to the legitimate traffic of that event:
+
+- `CreateRoom`: small burst, slow refill — a real user creates one room and rarely retries.
+- `CreateRoomCode`, `RequestPublicRequestKey`, `SendPublicRequestKey`, `SendRoom`, `SendStarted`, `WebRtcOffer`/`WebRtcAnswer`: small bursts (3–10), slow refill (0.2–1/s).
+- `KeygenProgress`, `WebRtcIceCandidate`: chatty by design — capacity 200, refill 50/s.
+
+Throttled events are dropped silently with a server-side warn log; only the relay path (`SendRoom`) escalates to a `429 Too Many Requests` exception so a tampered client can't just retry the same big payload silently.
+
+### Background sweeper
+
+A `setInterval` (every 30 s, `unref`'d so it never blocks shutdown) walks `activeRooms` and reclaims any whose state matches one of the conditions above. Reclaim emits `UserDisconnected{role:'sender'}` and `LeaveRoom` to the channel so still-attached clients flip to their `'sender-missing'` UI just as if the sender had hit close.
+
+All room destruction — disconnect, `CreateRoom` ghost-evict, sweeper — funnels through a single `destroyRoom(room)` so `AbuseControlService.noteRoomDestroyed(room.creatorIp)` is always called and the per-IP counter cannot drift positive.
+
+### IP attribution
+
+`AbuseControlService.ipOf(socket)` returns `socket.handshake.address` by default. When the relay is deployed behind a trusted reverse proxy (IIS, nginx) set `TRUST_PROXY=true` in the backend env to honour the first hop of `X-Forwarded-For`. Without that flag the header is ignored to prevent header-spoofed cap evasion.

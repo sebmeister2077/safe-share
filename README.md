@@ -192,6 +192,7 @@ Server (`backend/.env`):
 ```
 PORT=3000
 CLIENT_URL=http://localhost:5173             # used to lock down CORS (planned)
+TRUST_PROXY=false                            # set true behind a reverse proxy to honour X-Forwarded-For for per-IP caps
 ```
 
 ---
