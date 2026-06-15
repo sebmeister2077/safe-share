@@ -1,0 +1,141 @@
+# Text flow
+
+End-to-end walkthrough of the text path. File path is in [file-flow.md](file-flow.md).
+
+## Sequence
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor S as Sender browser
+    participant G as NestJS gateway
+    actor R as Receiver browser
+
+    S->>G: CreateRoom(roomId)
+    S->>G: JoinRoom(roomId)
+    Note over S,G: Sender mints Dilithium signing keypair, derives fingerprint
+
+    R->>G: JoinRoom(roomId)
+    G->>S: UserConnected
+    G->>R: RoomState(hasSender=true)
+
+    S->>G: WebRtcOffer
+    G->>R: WebRtcOffer
+    R->>G: WebRtcAnswer
+    G->>S: WebRtcAnswer
+    Note over S,R: ICE trickle, RTCDataChannel opens
+
+    S->>S: User picks tier, types text, clicks Send
+    S->>G: SendStarted(estimatedMs)
+    G->>R: SendStarted
+
+    S->>G: RequestPublicRequestKey(types)
+    G->>R: RequestPublicRequestKey
+    R->>R: prepareKeygens (per type)
+    R-->>G: KeygenProgress (×N, relayed to S for UI)
+    R->>G: SendPublicRequestKey(publicKeys)
+    G->>S: SendPublicRequestKey
+
+    S->>S: encryptMultipleTimes (cascade)
+    S->>S: packForWire (Dilithium sign)
+
+    alt RTCDataChannel open
+        S->>R: data channel: { kind:'text', wire }
+    else relay fallback
+        S->>G: SendRoom(roomId, data)
+        G->>R: SendRoom(data)
+    end
+
+    R->>R: parseEnvelope → unpackFromWire (verify fingerprint + signature)
+    R->>R: dencryptMultipleData (reverse cascade)
+    R->>R: TextDecoder.decode → render in <pre>
+```
+
+## Step-by-step
+
+### 1. Room setup
+
+[`client/src/routes/share/[roomId]/index.tsx`](../client/src/routes/share/%5BroomId%5D/index.tsx) `useVisibleTask$`:
+
+1. Connect to the server (`socket.io-client`).
+2. Listen for `RoomState`, `UserConnected`, `UserDisconnected` **before** any emit.
+3. Eagerly mint a Dilithium keypair (`dilithium.keyPair()`), persist it in `sessionStorage` keyed by `roomId`, and derive the fingerprint. This is the sender's identity for the room — refreshing the page reuses it so URLs stay valid.
+4. Emit `CreateRoom` then `JoinRoom`.
+
+The receiver does the symmetric setup in [`client/src/routes/receive/[roomId]/index.tsx`](../client/src/routes/receive/%5BroomId%5D/index.tsx). It does **not** mint a Dilithium keypair — verification keys travel inside the wrapper, not separately. The receiver only needs the sender's fingerprint, read from the URL (`fp=`) or typed in OOB (`fp-mode=numeric|alpha`).
+
+### 2. WebRTC handshake
+
+`createSenderPeer(socket, roomId, onOpen)` builds an `RTCPeerConnection`, creates a data channel (`label: 'secure-transfer'`), and emits `webrtc-offer`. The receiver listens for `webrtc-offer`, replies with `webrtc-answer`. ICE candidates trickle through `webrtc-ice-candidate`. When the channel transitions to `open`, the sender flips `peerStatus.value = 'p2p-ready'`.
+
+If the channel doesn't open within 12 seconds, the UI flips to the `'relay'` label. The `readyState` check at send time is what actually picks the transport, not the label.
+
+### 3. SendStarted broadcast
+
+When the user clicks **Send**, the sender emits `SendStarted` with the estimated ms for this tier+size. The server relays it to receivers, which mirror the timer card.
+
+### 4. Receiver-side keygen
+
+The cascade tiers above `Fast` use one or more KEMs that need a recipient public key. The sender emits `RequestPublicRequestKey(types)`; the server forwards to the receiver. The receiver runs [`prepareKeygens`](../client/src/utils/encryption/prepareKeyGens.ts) for each requested type (Kyber, NTRU, McEliece, HQC, FrodoKEM, plus HPKE) and stores the private halves in a `Record<EncryptionTypes, ...>` it never sends.
+
+While that runs, the receiver pumps `KeygenProgress` events to the sender so its progress bar advances per keypair completion (Classic McEliece keygen is the dominant cost — see `/memories/repo/perf-notes.md`).
+
+The public halves come back as a single `SendPublicRequestKey` emit. McEliece's public key is ~1.3 MB raw — close to socket.io's stock 1 MB limit, which is why the gateway sets `maxHttpBufferSize = 16 MB`.
+
+### 5. Cascade encryption
+
+[`encryptMultipleTimes`](../client/src/utils/encryption/encryptData.ts) runs each layer in declared order:
+
+```
+plaintext  →  Layer 1 (e.g., HPKE)  →  Layer 2 (Kyber)  →  Layer 3 (McEliece)  →  ciphertext
+```
+
+Each layer wraps the previous output, so the final ciphertext is decryptable only by stacking the receiver's private keys in reverse. The cascade also returns a `layers` array with per-layer descriptors (IV, KEM ciphertext, etc.) the receiver needs.
+
+### 6. Sign + serialize
+
+`packForWire(payload, signer)`:
+
+1. `serializePayload` — JSON-stringifies the payload, encoding every `Uint8Array` as `{ __bin: <base64> }` (chunked at 32 KB to avoid call-stack overflow on `String.fromCharCode(...)`).
+2. If `signer` is non-null, Dilithium-sign the inner string and wrap as `{ signed: true, publicKey, signedMessage }`.
+3. Otherwise wrap as `{ signed: false, inner }`. The receiver then sees `'downgrade'` if it had pinned a fingerprint, and rejects.
+
+### 7. Send
+
+```ts
+if (channel?.readyState === 'open') {
+  channel.send(packTextEnvelope(serialized));         // { kind:'text', wire }
+} else {
+  if (wireBytes > RELAY_WIRE_MAX_BYTES) abort();
+  socket.emit('send-room', { roomId, data: serialized });
+}
+```
+
+The relay path emits the raw `serialized` string (no envelope tag) — that keeps backwards compatibility with the demux on the receiver, which falls back to "treat as legacy text payload" if `parseEnvelope` returns `null`.
+
+### 8. Receiver demux
+
+The receiver listens for two sources:
+
+- `socket.on('send-room', handleIncoming)` — relay frames.
+- `createReceiverPeer(..., { onJson: handleEnvelope, onBinary: handleBinary })` — data channel frames. `handleEnvelope` parses the `{ kind, wire }` JSON and dispatches; the legacy/relay path goes through `handleIncoming` directly.
+
+### 9. Verify + decrypt + render
+
+`unpackFromWire(serialized, expectedFingerprintBytes)`:
+
+- If `expectedFingerprintBytes` is set, the wire **must** be signed. Falls back to `{ ok: false, reason: 'downgrade' }` otherwise.
+- The signed message's public key fingerprint must match the URL/OOB fingerprint (16 bytes for `compact`, 8 for `numeric`, 10 for `alpha` — comparison is over the leading bytes only).
+- `dilithium.open` recovers the inner JSON. If the signature is wrong, returns `'signature-invalid'`.
+
+On success, `dencryptMultipleData` reverses the cascade using the stored private keys and `TextDecoder` produces the plaintext. The UI flips to `status === 'received'` and shows the text in a `<pre>`.
+
+## Failure modes
+
+| Receiver outcome | Most likely cause |
+| --- | --- |
+| `'downgrade'` | Sender disabled signing; receiver had pinned a fingerprint. |
+| `'fingerprint-mismatch'` | Sender's signing key changed (refresh) without re-sharing the URL, or active MITM. |
+| `'signature-invalid'` | Payload was tampered with on the wire. |
+| `'malformed'` | JSON parse failure — usually a corrupt relay frame. |
+| `'integrity-mismatch'` | (File path only) ciphertext SHA-256 didn't match meta. |

@@ -3,6 +3,7 @@ import { MessageBody, SubscribeMessage, WebSocketGateway, ConnectedSocket, WebSo
 import { response } from 'express';
 import { Socket, Server } from 'socket.io';
 import { MINUTE_MS, SECOND_MS } from 'src/constants/time';
+import { RELAY_WIRE_MAX_BYTES } from 'src/constants/transportLimits';
 import { SocketEventTypes } from 'src/enums/SocketEventTypes';
 import { Room } from 'src/models/Room';
 @WebSocketGateway({
@@ -130,13 +131,25 @@ export class RoomGateway implements OnModuleInit {
         this.broadcastRoomState(roomId);
     }
     @SubscribeMessage(SocketEventTypes.SendRoom)
-    onSendRoom(@MessageBody('roomId') roomId: string, @MessageBody('data') data: Uint8Array, @ConnectedSocket() client: Socket) {
+    onSendRoom(@MessageBody('roomId') roomId: string, @MessageBody('data') data: string, @ConnectedSocket() client: Socket) {
         const canUserSendMessage = Boolean(this.getCurrentUserRoom(client));
         if (!canUserSendMessage) {
             throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
         }
+        // Defence in depth: the client pre-flights this same limit, but a
+        // tampered client could still attempt to use the relay as a high-volume
+        // pipe between two peers. Reject anything larger than the wire cap and
+        // do NOT rebroadcast the payload — engine.io's `maxHttpBufferSize` is
+        // the absolute backstop, this is the friendly one.
+        if (typeof data !== 'string') {
+            throw new HttpException('Payload must be a string', HttpStatus.BAD_REQUEST);
+        }
+        const byteLength = Buffer.byteLength(data, 'utf8');
+        if (byteLength > RELAY_WIRE_MAX_BYTES) {
+            console.warn(`Rejecting oversized SendRoom in room ${roomId}: ${byteLength} > ${RELAY_WIRE_MAX_BYTES}`);
+            throw new HttpException('Payload too large for relay', HttpStatus.PAYLOAD_TOO_LARGE);
+        }
         this.server.to(roomId).except(client.id).emit(SocketEventTypes.SendRoom, data);
-        // console.log('send room: ', data);
     }
 
     @SubscribeMessage(SocketEventTypes.RequestPublicRequestKey)

@@ -14,11 +14,16 @@ import {
     fingerprintBytesFromCompact,
     type FingerprintFormat,
     parseFingerprint,
+    parseEnvelope,
+    sha256Hex,
     unpackFromWire,
+    unpackMetadataFromPayload,
+    type FileMeta,
 } from '~/utils/transport/payload';
 import { createReceiverPeer } from '~/utils/transport/webrtc';
 import FingerprintDisplay from '~/components/fingerprint/FingerprintDisplay';
 import { type EncryptionDuration, encryptionDurationEstimates, formatDurationMs } from '~/enums/encryptionDuration';
+import { formatBytes } from '~/constants/transportLimits';
 import styles from './styles.css?inline';
 
 type ReceiveStatus =
@@ -28,6 +33,7 @@ type ReceiveStatus =
     | 'awaiting-code'
     | 'sending'
     | 'preparing-keys'
+    | 'receiving-file'
     | 'decrypting'
     | 'received'
     | 'rejected';
@@ -69,6 +75,22 @@ export default component$(() => {
         nowMs: 0,
         tier: 0,
     });
+    // File-receive state. `chunks` holds ciphertext slices indexed by their
+    // sender-assigned index; `received` is the count actually filled so we
+    // can render progress without scanning the array.
+    const fileTransferStore = useStore<{
+        meta: NoSerialize<FileMeta> | null;
+        chunks: NoSerialize<Uint8Array[]> | null;
+        received: number;
+        verified: boolean;
+    }>({ meta: null, chunks: null, received: 0, verified: false });
+    const receivedFileStore = useStore<{
+        url: string;
+        name: string;
+        mime: string;
+        plaintextBytes: number;
+        verified: boolean;
+    }>({ url: '', name: '', mime: '', plaintextBytes: 0, verified: false });
     const { roomId } = loc.params;
 
     useVisibleTask$(({ track, cleanup }) => {
@@ -229,7 +251,166 @@ export default component$(() => {
             notifySuccess(unpacked.verified ? 'Received a verified secret' : 'Received a secret (unsigned)');
         };
 
-        createReceiverPeer(socket, roomId, (data) => handleIncoming(data));
+        // Decrypt the assembled file ciphertext using the same private keys
+        // and layer descriptors path the text receiver uses, then build a
+        // Blob URL the user can save. Called from the file-end handler.
+        const finalizeFile = async () => {
+            const meta = fileTransferStore.meta;
+            const chunks = fileTransferStore.chunks;
+            if (!meta || !chunks) return;
+            // Some chunks may be missing if the channel dropped — surface a
+            // clear error rather than producing a corrupt blob.
+            for (let i = 0; i < meta.totalChunks; i++) {
+                if (!chunks[i]) {
+                    notifyError(`File transfer incomplete (chunk ${i + 1}/${meta.totalChunks} missing)`);
+                    status.value = 'rejected';
+                    fileTransferStore.meta = null;
+                    fileTransferStore.chunks = null;
+                    fileTransferStore.received = 0;
+                    return;
+                }
+            }
+            status.value = 'decrypting';
+            const ciphertext = new Uint8Array(meta.ciphertextBytes);
+            let offset = 0;
+            for (let i = 0; i < meta.totalChunks; i++) {
+                ciphertext.set(chunks[i], offset);
+                offset += chunks[i].byteLength;
+            }
+            // Drop chunk references so the 100 MB array can be GC'd as soon
+            // as we've concatenated.
+            fileTransferStore.chunks = null;
+            const digest = await sha256Hex(ciphertext);
+            if (digest !== meta.ciphertextSha256) {
+                notifyError('File integrity check failed — discarding');
+                status.value = 'rejected';
+                fileTransferStore.meta = null;
+                fileTransferStore.received = 0;
+                return;
+            }
+            const privateKeys = receiverKeysStore.keys;
+            if (!privateKeys) {
+                notifyError('Received file before keys were ready');
+                status.value = senderPresent.value ? 'waiting-for-send' : 'sender-missing';
+                return;
+            }
+            const decryptOptions = [...meta.layers].reverse().map((layer: any) => {
+                switch (layer.type) {
+                    case EncryptionTypes.hpkeJs:
+                        return { type: layer.type, enc: new Uint8Array(layer.enc), privateKey: privateKeys[layer.type] };
+                    case EncryptionTypes.ntru:
+                    case EncryptionTypes.crystalsKyber:
+                    case EncryptionTypes.mceliece:
+                    case EncryptionTypes.hqc:
+                    case EncryptionTypes.frodokem:
+                        return {
+                            type: layer.type,
+                            cypherText: new Uint8Array(layer.cypherText),
+                            iv: new Uint8Array(layer.iv),
+                            privateKey: privateKeys[layer.type],
+                        };
+                    default:
+                        return { type: layer.type, publicKey: new Uint8Array(layer.publicKey) };
+                }
+            });
+            const decrypted = await dencryptMultipleData(ciphertext, decryptOptions as any);
+            if (!decrypted) {
+                notifyError('Failed to decrypt the received file');
+                status.value = senderPresent.value ? 'waiting-for-send' : 'sender-missing';
+                fileTransferStore.meta = null;
+                fileTransferStore.received = 0;
+                return;
+            }
+            const blob = new Blob([decrypted as BlobPart], { type: meta.mime });
+            // Revoke any previous URL before overwriting so the browser can
+            // free the buffer behind it.
+            if (receivedFileStore.url) URL.revokeObjectURL(receivedFileStore.url);
+            receivedFileStore.url = URL.createObjectURL(blob);
+            receivedFileStore.name = meta.name;
+            receivedFileStore.mime = meta.mime;
+            receivedFileStore.plaintextBytes = meta.plaintextBytes;
+            receivedFileStore.verified = fileTransferStore.verified;
+            verificationStatus.value = fileTransferStore.verified ? 'verified' : 'unsigned';
+            status.value = 'received';
+            transferTimer.startedAt = 0;
+            transferTimer.estimatedMs = 0;
+            transferTimer.tier = 0;
+            fileTransferStore.meta = null;
+            fileTransferStore.received = 0;
+            notifySuccess(
+                fileTransferStore.verified
+                    ? `Received a verified file (${formatBytes(meta.plaintextBytes)})`
+                    : `Received a file (${formatBytes(meta.plaintextBytes)}, unsigned)`,
+            );
+        };
+
+        const handleEnvelope = async (raw: string) => {
+            const envelope = parseEnvelope(raw);
+            if (!envelope) {
+                // Legacy / relay-only frames don't carry an envelope tag —
+                // treat as a text payload, same as before the multiplex.
+                handleIncoming(raw);
+                return;
+            }
+            if (envelope.kind === 'text') {
+                handleIncoming(envelope.wire);
+                return;
+            }
+            if (envelope.kind === 'file-meta') {
+                const unpacked = await unpackFromWire(envelope.wire, expectedFingerprintStore.bytes ?? null);
+                if (!unpacked.ok) {
+                    notifyError(`File rejected: ${unpacked.reason}`);
+                    status.value = 'rejected';
+                    return;
+                }
+                const meta = unpackMetadataFromPayload<FileMeta>(unpacked.payload);
+                if (!meta || typeof meta.totalChunks !== 'number' || typeof meta.ciphertextBytes !== 'number') {
+                    notifyError('File metadata malformed');
+                    status.value = 'rejected';
+                    return;
+                }
+                fileTransferStore.meta = noSerialize(meta);
+                fileTransferStore.chunks = noSerialize(new Array<Uint8Array>(meta.totalChunks));
+                fileTransferStore.received = 0;
+                fileTransferStore.verified = unpacked.verified;
+                status.value = 'receiving-file';
+                return;
+            }
+            if (envelope.kind === 'file-end') {
+                const unpacked = await unpackFromWire(envelope.wire, expectedFingerprintStore.bytes ?? null);
+                if (!unpacked.ok) {
+                    notifyError(`File-end rejected: ${unpacked.reason}`);
+                    status.value = 'rejected';
+                    return;
+                }
+                await finalizeFile();
+                return;
+            }
+        };
+
+        const handleBinary = (buffer: ArrayBuffer) => {
+            const meta = fileTransferStore.meta;
+            const chunks = fileTransferStore.chunks;
+            if (!meta || !chunks) {
+                // Chunk arrived before meta — drop it. This happens if the
+                // sender's channel state and ours diverged; the next file
+                // attempt will re-establish.
+                return;
+            }
+            if (buffer.byteLength < 4) return;
+            const view = new DataView(buffer);
+            const index = view.getUint32(0, true);
+            if (index >= meta.totalChunks || chunks[index]) return;
+            chunks[index] = new Uint8Array(buffer, 4);
+            fileTransferStore.received += 1;
+        };
+
+        createReceiverPeer(socket, roomId, {
+            onJson: (raw) => {
+                handleEnvelope(raw);
+            },
+            onBinary: handleBinary,
+        });
 
         socket.on(
             SocketEventTypes.RequestPublicRequestKey,
@@ -273,7 +454,11 @@ export default component$(() => {
         const interval = window.setInterval(() => {
             if (transferTimer.startedAt) transferTimer.nowMs = Date.now();
         }, 250);
-        cleanup(() => window.clearInterval(interval));
+        cleanup(() => {
+            window.clearInterval(interval);
+            // Free any blob URL we still hold on route teardown.
+            if (receivedFileStore.url) URL.revokeObjectURL(receivedFileStore.url);
+        });
     });
 
     const handleCopyText$ = $(async () => {
@@ -289,6 +474,14 @@ export default component$(() => {
     const handleClear$ = $(() => {
         receivedText.value = '';
         verificationStatus.value = '';
+        if (receivedFileStore.url) {
+            URL.revokeObjectURL(receivedFileStore.url);
+            receivedFileStore.url = '';
+            receivedFileStore.name = '';
+            receivedFileStore.mime = '';
+            receivedFileStore.plaintextBytes = 0;
+            receivedFileStore.verified = false;
+        }
         status.value = senderPresent.value ? 'waiting-for-send' : 'sender-missing';
     });
 
@@ -323,6 +516,7 @@ export default component$(() => {
         'awaiting-code': 'Transfer arrived — enter the verification code to continue',
         sending: 'Sender is encrypting and sending…',
         'preparing-keys': 'Generating decryption keys in your browser…',
+        'receiving-file': 'Receiving file…',
         decrypting: 'Decrypting the cascade locally…',
         received: 'Secret received',
         rejected: 'Transfer rejected',
@@ -334,6 +528,7 @@ export default component$(() => {
         'awaiting-code': 'dot dot--warn dot--pulse',
         sending: 'dot dot--info dot--pulse',
         'preparing-keys': 'dot dot--info dot--pulse',
+        'receiving-file': 'dot dot--info dot--pulse',
         decrypting: 'dot dot--info dot--pulse',
         received: 'dot dot--ok',
         rejected: 'dot dot--danger',
@@ -465,7 +660,62 @@ export default component$(() => {
                     );
                 })()}
 
-            {receivedText.value ? (
+            {fileTransferStore.meta && status.value === 'receiving-file' && (
+                <section class="surface stack">
+                    <div class="card-row">
+                        <strong>Receiving file…</strong>
+                        <span class="mono">
+                            {fileTransferStore.received} / {fileTransferStore.meta.totalChunks} chunks
+                        </span>
+                    </div>
+                    <div class="progress__track">
+                        <div
+                            class="progress__fill"
+                            style={{
+                                width: `${Math.min(100, (fileTransferStore.received / Math.max(1, fileTransferStore.meta.totalChunks)) * 100)}%`,
+                            }}
+                        />
+                    </div>
+                    <span class="muted small">
+                        <strong>{fileTransferStore.meta.name}</strong>{' '}
+                        <span class="muted">{fileTransferStore.meta.mime}</span> ·{' '}
+                        {formatBytes(
+                            Math.min(
+                                fileTransferStore.meta.ciphertextBytes,
+                                fileTransferStore.received * (fileTransferStore.meta.ciphertextBytes / Math.max(1, fileTransferStore.meta.totalChunks)),
+                            ),
+                        )}{' '}
+                        / {formatBytes(fileTransferStore.meta.ciphertextBytes)} (ciphertext)
+                    </span>
+                </section>
+            )}
+
+            {receivedFileStore.url ? (
+                <section class="surface stack">
+                    <div class="card-row">
+                        <h2 class="section-title">Received file</h2>
+                        <div class="row gap">
+                            <a
+                                class="button button--primary"
+                                href={receivedFileStore.url}
+                                download={receivedFileStore.name}
+                            >
+                                Save
+                            </a>
+                            <Button onClick$={handleClear$} variant="ghost">
+                                Discard
+                            </Button>
+                        </div>
+                    </div>
+                    <div class="meta-row">
+                        <span>
+                            <strong>{receivedFileStore.name}</strong>{' '}
+                            <span class="muted small">{receivedFileStore.mime}</span>
+                        </span>
+                        <span class="mono">{formatBytes(receivedFileStore.plaintextBytes)}</span>
+                    </div>
+                </section>
+            ) : receivedText.value ? (
                 <section class="surface stack">
                     <div class="card-row">
                         <h2 class="section-title">Received secret</h2>

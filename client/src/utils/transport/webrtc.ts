@@ -1,5 +1,9 @@
 import type { Socket } from 'socket.io-client';
 import { SocketEventTypes } from '~/enums/SocketEventTypes';
+import {
+    DATA_CHANNEL_BUFFER_HIGH_WATERMARK,
+    DATA_CHANNEL_BUFFER_LOW_WATERMARK,
+} from '~/constants/transportLimits';
 
 // Public STUN server is enough for most direct connections. Hardest NATs would
 // additionally need a TURN server; otherwise the WebSocket relay fallback is used.
@@ -14,12 +18,35 @@ export type SenderPeer = {
     channel: RTCDataChannel;
 };
 
+// Sender-side helper: pause once the channel is congested and resume when it
+// drains below the low watermark. Use around every `channel.send()` call when
+// shipping a large file so we don't OOM the SCTP send buffer.
+export async function waitForDrain(channel: RTCDataChannel): Promise<void> {
+    if (channel.bufferedAmount <= DATA_CHANNEL_BUFFER_HIGH_WATERMARK) return;
+    await new Promise<void>((resolve) => {
+        const handler = () => {
+            channel.removeEventListener('bufferedamountlow', handler);
+            resolve();
+        };
+        channel.addEventListener('bufferedamountlow', handler);
+    });
+}
+
+function configureChannel(channel: RTCDataChannel) {
+    channel.binaryType = 'arraybuffer';
+    try {
+        channel.bufferedAmountLowThreshold = DATA_CHANNEL_BUFFER_LOW_WATERMARK;
+    } catch {
+        /* not supported on some browsers — backpressure still works via the polling check */
+    }
+}
+
 // Sender side: creates the data channel and the WebRTC offer, then relies on the
 // socket for signaling (answer + ICE candidates).
 export function createSenderPeer(socket: Socket, roomId: string, onOpen?: () => void): SenderPeer {
     const pc = new RTCPeerConnection(RTC_CONFIG);
     const channel = pc.createDataChannel(DATA_CHANNEL_LABEL);
-    channel.binaryType = 'arraybuffer';
+    configureChannel(channel);
     if (onOpen) channel.addEventListener('open', () => onOpen());
 
     pc.addEventListener('icecandidate', (event) => {
@@ -51,16 +78,30 @@ export function createSenderPeer(socket: Socket, roomId: string, onOpen?: () => 
     return { pc, channel };
 }
 
+export type ReceiverHandlers = {
+    // String frame — caller parses with `parseEnvelope`.
+    onJson: (raw: string) => void;
+    // Binary chunk frame. First 4 bytes are the chunk index (uint32 LE), rest
+    // is the chunk's ciphertext bytes.
+    onBinary: (buffer: ArrayBuffer) => void;
+};
+
 // Receiver side: answers the sender's offer and surfaces incoming messages.
-export function createReceiverPeer(socket: Socket, roomId: string, onMessage: (data: string) => void): RTCPeerConnection {
+// The caller picks the demux: JSON envelopes vs binary chunk frames.
+export function createReceiverPeer(socket: Socket, roomId: string, handlers: ReceiverHandlers): RTCPeerConnection {
     const pc = new RTCPeerConnection(RTC_CONFIG);
 
     pc.addEventListener('datachannel', (event) => {
         const channel = event.channel;
-        channel.binaryType = 'arraybuffer';
+        configureChannel(channel);
         channel.addEventListener('message', (ev) => {
-            const data = typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data);
-            onMessage(data);
+            if (typeof ev.data === 'string') {
+                handlers.onJson(ev.data);
+                return;
+            }
+            if (ev.data instanceof ArrayBuffer) {
+                handlers.onBinary(ev.data);
+            }
         });
     });
 

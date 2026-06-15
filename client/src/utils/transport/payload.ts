@@ -338,3 +338,86 @@ export async function unpackFromWire(serialized: string, expectedFingerprint: Ui
         return { ok: false, reason: 'malformed' };
     }
 }
+
+// =====================================================================
+// Multiplexing envelope for the WebRTC data channel.
+// The same channel now carries text payloads, file metadata, and (as raw
+// ArrayBuffers, not JSON) file chunks. JSON envelopes get a `kind` tag so
+// the receiver can dispatch.
+// =====================================================================
+
+export type FileMeta = {
+    name: string;
+    mime: string;
+    plaintextBytes: number;
+    ciphertextBytes: number;
+    totalChunks: number;
+    // Hex SHA-256 of the cascade ciphertext. The receiver concatenates the
+    // chunks it sees and recomputes this digest before decrypting — catches
+    // both reassembly bugs and an attacker who swaps individual chunks.
+    ciphertextSha256: string;
+    // Layer descriptors from `encryptMultipleTimes`, exactly the same shape
+    // the text path stores under `WirePayload.layers`.
+    layers: Array<Record<string, unknown>>;
+};
+
+type TextEnvelopeJson = { kind: 'text'; wire: string };
+type FileMetaEnvelopeJson = { kind: 'file-meta'; wire: string };
+type FileEndEnvelopeJson = { kind: 'file-end'; wire: string };
+type AnyEnvelopeJson = TextEnvelopeJson | FileMetaEnvelopeJson | FileEndEnvelopeJson;
+
+export type ParsedEnvelope =
+    | { kind: 'text'; wire: string }
+    | { kind: 'file-meta'; wire: string }
+    | { kind: 'file-end'; wire: string };
+
+export function packTextEnvelope(wire: string): string {
+    return JSON.stringify({ kind: 'text', wire } satisfies TextEnvelopeJson);
+}
+
+export function packFileMetaEnvelope(wire: string): string {
+    return JSON.stringify({ kind: 'file-meta', wire } satisfies FileMetaEnvelopeJson);
+}
+
+export function packFileEndEnvelope(wire: string): string {
+    return JSON.stringify({ kind: 'file-end', wire } satisfies FileEndEnvelopeJson);
+}
+
+export function parseEnvelope(raw: string): ParsedEnvelope | null {
+    let parsed: AnyEnvelopeJson | null = null;
+    try {
+        parsed = JSON.parse(raw) as AnyEnvelopeJson;
+    } catch {
+        return null;
+    }
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (typeof parsed.wire !== 'string') return null;
+    if (parsed.kind === 'text' || parsed.kind === 'file-meta' || parsed.kind === 'file-end') {
+        return { kind: parsed.kind, wire: parsed.wire };
+    }
+    return null;
+}
+
+// Helper for the receiver: convert hex digest from `file-meta` and the bytes
+// it just reassembled into a comparable digest. Returns lowercase hex.
+export async function sha256Hex(bytes: Uint8Array): Promise<string> {
+    const digest = await crypto.subtle.digest('SHA-256', bytes as BufferSource);
+    const view = new Uint8Array(digest);
+    let out = '';
+    for (let i = 0; i < view.length; i++) out += view[i].toString(16).padStart(2, '0');
+    return out;
+}
+
+// Treat a `WirePayload`-like JSON object as the inner payload for `packForWire`.
+// Used by the file-meta and file-end envelopes — they piggyback on the same
+// signing path the text payload uses so a single Dilithium key signs every
+// frame in a transfer (sender identity is one fingerprint per room URL).
+export function packMetadataAsPayload(meta: Record<string, unknown>): WirePayload {
+    return { encryptedData: new Uint8Array(0), layers: [meta] };
+}
+
+export function unpackMetadataFromPayload<T extends Record<string, unknown>>(payload: WirePayload): T | null {
+    const layer = payload.layers?.[0];
+    if (!layer || typeof layer !== 'object') return null;
+    return layer as T;
+}

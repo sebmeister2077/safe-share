@@ -1,0 +1,150 @@
+# File flow
+
+WebRTC-only. The relay path does not carry files (see [transport.md](transport.md) for the rationale).
+
+## Preconditions
+
+1. `peerStatus.value === 'p2p-ready'` — the data channel must be open before the file picker is enabled.
+2. `file.size <= FILE_MAX_BYTES` (100 MB).
+
+The UI disables the **File** mode toggle when the channel is not open and surfaces the explanation copy.
+
+## Sequence
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor S as Sender browser
+    actor R as Receiver browser
+
+    Note over S,R: WebRTC handshake completed in advance (see text-flow)
+
+    S->>S: User picks file, clicks Send
+    S->>R: SendStarted(estimatedMs)  via socket
+    Note over S,R: Cascade keygen handshake (same as text path)
+
+    S->>S: file.arrayBuffer() → Uint8Array
+    S->>S: encryptMultipleTimes (cascade)
+    S->>S: ciphertextSha256 = SHA-256(ciphertext)
+    S->>S: packForWire(meta, signer)
+
+    S->>R: data channel: { kind:'file-meta', wire }
+
+    loop For each 64 KB chunk
+        S->>S: waitForDrain(channel) if bufferedAmount > 4 MB
+        S->>R: data channel: ArrayBuffer [u32 idx | bytes]
+    end
+
+    S->>S: packForWire({ ciphertextSha256, totalChunks }, signer)
+    S->>R: data channel: { kind:'file-end', wire }
+
+    R->>R: Verify file-end signature
+    R->>R: Concat chunks → ciphertext
+    R->>R: SHA-256 check vs meta.ciphertextSha256
+    R->>R: dencryptMultipleData (reverse cascade)
+    R->>R: Blob + URL.createObjectURL → "Save" anchor
+```
+
+## Sender side
+
+[`client/src/routes/share/[roomId]/index.tsx`](../client/src/routes/share/%5BroomId%5D/index.tsx) `handleSendContentsSubmit$`:
+
+1. **Validate**:
+   - `peerStatus.value !== 'waiting'`
+   - `shareMode.value === 'file' && fileStore.file !== null`
+   - `file.size <= FILE_MAX_BYTES`
+   - `socketStore.channel?.readyState === 'open'` — file mode requires P2P, no relay fallback.
+2. **Read**: `plaintextBytes = new Uint8Array(await file.arrayBuffer())`.
+3. **Cascade**: same `encryptMultipleTimes` call as the text path. Returns `{ encryptedData, otherReturned }` where `otherReturned` is the per-layer descriptor list.
+4. **Free plaintext**: immediately overwrite `plaintextBytes = new Uint8Array(0)` so the 100 MB plaintext can be GC'd while we still hold the ciphertext. Halves peak RAM.
+5. **Hash**: `ciphertextSha256 = await sha256Hex(ciphertext)` — hex-encoded, embedded in the signed `file-meta` for end-to-end integrity.
+6. **Meta envelope**:
+   ```ts
+   const meta: FileMeta = {
+     name, mime, plaintextBytes, ciphertextBytes, totalChunks,
+     ciphertextSha256, layers: result.otherReturned,
+   };
+   const wire = await packForWire(packMetadataAsPayload(meta), signer);
+   channel.send(packFileMetaEnvelope(wire));   // { kind:'file-meta', wire }
+   ```
+7. **Chunk loop**:
+   ```ts
+   for (let i = 0; i < totalChunks; i++) {
+     const slice = ciphertext.subarray(i*64*1024, (i+1)*64*1024);
+     const frame = new Uint8Array(4 + slice.byteLength);
+     new DataView(frame.buffer).setUint32(0, i, true);  // little-endian chunk index
+     frame.set(slice, 4);
+     await waitForDrain(channel);                       // backpressure
+     channel.send(frame.buffer);
+   }
+   ```
+8. **End envelope**: another signed envelope carrying just `{ ciphertextSha256, totalChunks }`. Tells the receiver "all bytes are sent, verify and finalize".
+
+## Receiver side
+
+[`client/src/routes/receive/[roomId]/index.tsx`](../client/src/routes/receive/%5BroomId%5D/index.tsx):
+
+```ts
+createReceiverPeer(socket, roomId, {
+  onJson:   handleEnvelope,    // { kind, wire }
+  onBinary: handleBinary,      // ArrayBuffer chunks
+});
+```
+
+### `handleEnvelope`
+
+- `parseEnvelope(raw)` returns the discriminated union or `null`.
+- `null` → treat as a legacy text payload (relay fallback).
+- `kind: 'text'` → existing `handleIncoming` path.
+- `kind: 'file-meta'`:
+  - `unpackFromWire(wire, expectedFingerprintBytes)` verifies signature + fingerprint, exactly like text.
+  - Allocate `chunks: Uint8Array[](totalChunks)` and store `meta`.
+  - Flip `status.value = 'receiving-file'`.
+- `kind: 'file-end'`:
+  - Re-verify signature.
+  - Call `finalizeFile()` (below).
+
+### `handleBinary`
+
+- First 4 bytes (LE uint32) → chunk index.
+- Reject if no `meta` is present (chunk before meta) or index out of range or already filled.
+- Store `chunks[index] = new Uint8Array(buffer, 4)` and increment `received`.
+- The progress bar reads `received / totalChunks`.
+
+### `finalizeFile`
+
+1. Walk `chunks[0..totalChunks-1]` — if any slot is empty, the transfer is incomplete (channel dropped mid-send). Surface error and discard.
+2. Concat into `ciphertext: Uint8Array(meta.ciphertextBytes)`.
+3. **Drop chunk references** — the array can be 100 MB; GC needs the references to be cleared.
+4. `digest = sha256Hex(ciphertext)`. If `digest !== meta.ciphertextSha256` → status `'rejected'`, no Blob is created.
+5. `dencryptMultipleData(ciphertext, decryptOptions)` reverses the cascade using the receiver-side private keys (same path as text).
+6. `Blob([decrypted], { type: meta.mime })` → `URL.createObjectURL(blob)` → render a `<a download={meta.name}>Save</a>` anchor styled as a primary button.
+
+## Memory profile
+
+| Stage | Sender peak | Receiver peak |
+| --- | --- | --- |
+| Read file | 100 MB plaintext | — |
+| After cascade | 100 MB plaintext + ~150 MB ciphertext (~250 MB peak before mitigation) | — |
+| After plaintext drop | ~150 MB ciphertext | grows as chunks arrive |
+| Mid-receive | ~150 MB on sender (still chunking) | ~150 MB cumulative chunks |
+| After concat | sender done — ciphertext can be released next GC | ~150 MB ciphertext |
+| After decrypt | — | 100 MB Blob |
+| After Discard | — | 0 (object URL revoked) |
+
+A 100 MB file therefore peaks around 200 MB on the sender (with the plaintext drop) and around 250 MB on the receiver (concat + decrypt + Blob coexist briefly). This is the upper limit for safe operation on mobile devices and is the reason `FILE_MAX_BYTES = 100 MB`.
+
+## Threat model
+
+| Attacker capability | What protects | What does not |
+| --- | --- | --- |
+| Passive eavesdropper on the wire | TLS + DTLS hide the bytes; the cascade is end-to-end PQ. | Filename and mime are inside the signed `file-meta` but **not** encrypted by the cascade — see "Filename leakage" below. |
+| Active MITM swapping data-channel frames | Dilithium signature on `file-meta` + `file-end` (pinned to URL/OOB fingerprint) catches any swap. SHA-256 of ciphertext catches per-chunk tampering. | If the user shares the URL through the same channel an attacker controls, both URL and fingerprint can be swapped — that is what the OOB numeric/alpha mode is for. |
+| Server operator | Sees only DTLS encapsulation on the data channel; cannot read or tamper. Relay path is text-only and capped at 3 MB. | If the server cooperates with an active MITM, signaling can swap WebRTC offer/answer; the OOB fingerprint mode is the only defense (compact mode trusts the URL channel). |
+| Replay | `signedMessage` includes the full inner payload; sending a stale envelope to the same receiver decrypts back to whatever the sender originally sent. There is no per-message nonce keyed to a session. | Replay of the same payload is not currently detected. Out of scope for v1. |
+
+### Filename leakage
+
+`meta.name` and `meta.mime` are signed but not cascade-encrypted — an attacker who breaks the cascade (currently considered impossible for any single layer, let alone all) would see the filename only after the cascade. An attacker on the data channel sees only DTLS-encrypted bytes.
+
+If filename privacy matters, encrypt the metadata inside the cascade as well. Documented as a v2 consideration.

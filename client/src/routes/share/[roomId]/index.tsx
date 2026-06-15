@@ -39,20 +39,32 @@ import {
 } from '~/utils/encryption/handlePrepareEncription';
 import EncryptionFamiliesPanel from '~/components/encryption-families';
 import { MINUTE_MS } from '~/constants/time';
-import { encodeData } from '~/utils/encryption/encodeData';
 import {
     fingerprintBytesForPublicKey,
     fingerprintForPublicKey,
     type FingerprintFormat,
     loadSigningKeys,
     packForWire,
+    packTextEnvelope,
+    packFileMetaEnvelope,
+    packFileEndEnvelope,
+    packMetadataAsPayload,
+    sha256Hex,
     saveSigningKeys,
     type SignerKeys,
 } from '~/utils/transport/payload';
-import { createSenderPeer } from '~/utils/transport/webrtc';
+import { createSenderPeer, waitForDrain } from '~/utils/transport/webrtc';
 import FingerprintDisplay from '~/components/fingerprint/FingerprintDisplay';
+import {
+    FILE_CHUNK_BYTES,
+    FILE_MAX_BYTES,
+    RELAY_PLAINTEXT_MAX_BYTES,
+    RELAY_WIRE_MAX_BYTES,
+    formatBytes,
+} from '~/constants/transportLimits';
 
 type PeerStatus = 'waiting' | 'connecting' | 'p2p-ready' | 'relay';
+type ShareMode = 'text' | 'file';
 type RoomStatePayload = { participantCount: number; hasSender: boolean; receiverCount: number };
 
 export default component$(() => {
@@ -85,6 +97,12 @@ export default component$(() => {
     const selectedDuration = useSignal<EncryptionDuration>(EncryptionDuration.Fast);
     const shareCode = useSignal<string>('');
     const messageText = useSignal<string>('');
+    const shareMode = useSignal<ShareMode>('text');
+    // Selected file lives in a NoSerialize store because Qwik can't serialize
+    // a `File` handle. Ditto for the in-memory ciphertext kept around just
+    // long enough to chunk it through the data channel.
+    const fileStore = useStore<{ file: NoSerialize<File> | null }>({ file: null });
+    const fileMeta = useStore<{ name: string; size: number; mime: string }>({ name: '', size: 0, mime: '' });
     const { roomId } = loc.params;
 
     const progress = useStore({ pct: 0, phase: '' as string, detail: '' as string });
@@ -177,16 +195,58 @@ export default component$(() => {
         if (isEncrypting.value) return;
         const formData = new FormData(target);
         const data = Object.fromEntries(formData.entries()) as unknown as { encryptionDuration: string; text: string };
-        const { text } = data;
         const encryptionDuration = Number(data.encryptionDuration) as EncryptionDuration;
-        if (!text) {
-            notifyError('Write something to send first');
-            return;
-        }
         if (!encryptionDuration) return;
         if (peerStatus.value === 'waiting') {
             notifyError('No receiver has joined the room yet');
             return;
+        }
+
+        // Resolve plaintext source up front so the relay pre-flight and the
+        // estimate both see the same byte count regardless of mode.
+        const mode = shareMode.value;
+        let plaintextBytes: Uint8Array;
+        let plaintextSize: number;
+        let isFileTransfer = false;
+        if (mode === 'file') {
+            const file = fileStore.file;
+            if (!file) {
+                notifyError('Pick a file first');
+                return;
+            }
+            if (file.size > FILE_MAX_BYTES) {
+                notifyError(`File is too large — limit is ${formatBytes(FILE_MAX_BYTES)}`);
+                return;
+            }
+            // File transfer requires a direct peer connection (no relay path).
+            const channelOpen = socketStore.channel?.readyState === 'open';
+            if (!channelOpen) {
+                notifyError('File transfer needs a direct peer connection. Waiting on the receiver…');
+                return;
+            }
+            plaintextBytes = new Uint8Array(await file.arrayBuffer());
+            plaintextSize = file.size;
+            isFileTransfer = true;
+        } else {
+            const text = data.text;
+            if (!text) {
+                notifyError('Write something to send first');
+                return;
+            }
+            // Relay pre-flight: if the data channel isn't open, the send will
+            // fall through to the socket relay. Block oversized plaintexts
+            // before we burn cycles on the cascade.
+            const channelOpen = socketStore.channel?.readyState === 'open';
+            const willUseRelay = !channelOpen;
+            const utf8Bytes = new TextEncoder().encode(text);
+            if (willUseRelay && utf8Bytes.length > RELAY_PLAINTEXT_MAX_BYTES) {
+                notifyError(
+                    `Server relay is limited to ${formatBytes(RELAY_PLAINTEXT_MAX_BYTES)}; you have ${formatBytes(utf8Bytes.length)}. Wait for the peer-to-peer link, or shorten the text.`,
+                );
+                return;
+            }
+            plaintextBytes = utf8Bytes;
+            plaintextSize = utf8Bytes.length;
         }
 
         // Build the weighted milestone table for the progress bar. Each entry
@@ -209,7 +269,7 @@ export default component$(() => {
 
         // Kick off the live timer and tell receivers we just hit Send so they
         // can show the same countdown.
-        const messageBytes = new TextEncoder().encode(text).length;
+        const messageBytes = plaintextSize;
         const transferEstimateMs = estimateEncryptionDurationMs(encryptionDuration, messageBytes);
         transferTimer.startedAt = Date.now();
         transferTimer.nowMs = transferTimer.startedAt;
@@ -277,7 +337,7 @@ export default component$(() => {
                 `[cascade] received ${publicKeyBundles.length} public key bundle(s); cascade order:`,
                 orderedEncryptionTypes.map((t) => getTextForEncriptionType(t)).join(' -> '),
             );
-            const encodedData = encodeData(text);
+            const encodedData = plaintextBytes;
             console.log(`[cascade] encoded plaintext: ${encodedData.byteLength} bytes`);
 
             const optsBuildStart = performance.now();
@@ -342,31 +402,102 @@ export default component$(() => {
                 notifyError('Signing keypair is not ready yet');
                 return;
             }
-            const serialized = await packForWire(
-                {
-                    encryptedData: result.encryptedData,
-                    layers: result.otherReturned as unknown as any[],
-                },
-                signer,
-            );
-            cumulative += signingCost;
-            progress.pct = toPct(cumulative);
 
-            progress.phase = 'Sending';
             const channel = socketStore.channel;
-            if (channel && channel.readyState === 'open') {
-                channel.send(serialized);
-                progress.detail = 'Direct peer-to-peer';
-                notifySuccess('Encrypted contents sent (peer-to-peer)');
+            const channelOpen = channel && channel.readyState === 'open';
+
+            if (isFileTransfer) {
+                // File path — WebRTC only. The cascade ciphertext is already
+                // in `result.encryptedData`. We:
+                //   1. SHA-256 it for end-to-end integrity (signed inside meta).
+                //   2. Send a signed `file-meta` envelope with name/mime/size
+                //      and the cascade layer descriptors.
+                //   3. Stream the ciphertext as binary chunks (4-byte index
+                //      header + chunk bytes) with backpressure.
+                //   4. Send a signed `file-end` envelope.
+                if (!channelOpen) {
+                    notifyError('Peer connection dropped before send');
+                    return;
+                }
+                const ciphertext = result.encryptedData;
+                // Free the plaintext copy as soon as the cascade is done — for
+                // a 100 MB file this halves peak memory.
+                plaintextBytes = new Uint8Array(0);
+                const ciphertextSha256 = await sha256Hex(ciphertext);
+                const totalChunks = Math.ceil(ciphertext.byteLength / FILE_CHUNK_BYTES);
+                const file = fileStore.file;
+                const meta = {
+                    name: file?.name ?? 'file.bin',
+                    mime: file?.type || 'application/octet-stream',
+                    plaintextBytes: file?.size ?? ciphertext.byteLength,
+                    ciphertextBytes: ciphertext.byteLength,
+                    totalChunks,
+                    ciphertextSha256,
+                    layers: result.otherReturned as unknown as Array<Record<string, unknown>>,
+                };
+                const metaWire = await packForWire(packMetadataAsPayload(meta), signer);
+                channel.send(packFileMetaEnvelope(metaWire));
+
+                progress.phase = 'Sending file';
+                for (let i = 0; i < totalChunks; i++) {
+                    const start = i * FILE_CHUNK_BYTES;
+                    const end = Math.min(start + FILE_CHUNK_BYTES, ciphertext.byteLength);
+                    const slice = ciphertext.subarray(start, end);
+                    const frame = new Uint8Array(4 + slice.byteLength);
+                    new DataView(frame.buffer).setUint32(0, i, true);
+                    frame.set(slice, 4);
+                    await waitForDrain(channel);
+                    channel.send(frame.buffer);
+                    progress.pct = Math.min(99, ((i + 1) / totalChunks) * 99);
+                    progress.detail = `${formatBytes(end)} / ${formatBytes(ciphertext.byteLength)}`;
+                }
+                const endWire = await packForWire(
+                    packMetadataAsPayload({ ciphertextSha256, totalChunks }),
+                    signer,
+                );
+                channel.send(packFileEndEnvelope(endWire));
+                cumulative += signingCost;
+                cumulative += sendingCost;
+                progress.pct = 100;
+                progress.phase = 'Sent';
+                progress.detail = `Direct peer-to-peer · ${formatBytes(ciphertext.byteLength)}`;
+                notifySuccess('File sent (peer-to-peer)');
             } else {
-                socketStore.socket.emit(SocketEventTypes.SendRoom, { roomId, data: serialized });
-                progress.detail = 'Server relay';
-                notifySuccess('Encrypted contents sent (relay)');
+                const serialized = await packForWire(
+                    {
+                        encryptedData: result.encryptedData,
+                        layers: result.otherReturned as unknown as any[],
+                    },
+                    signer,
+                );
+                cumulative += signingCost;
+                progress.pct = toPct(cumulative);
+
+                progress.phase = 'Sending';
+                if (channelOpen) {
+                    channel!.send(packTextEnvelope(serialized));
+                    progress.detail = 'Direct peer-to-peer';
+                    notifySuccess('Encrypted contents sent (peer-to-peer)');
+                } else {
+                    // Final relay-size guard. The pre-flight already capped
+                    // plaintext, but the serialized JSON+base64+signature
+                    // envelope can still grow past the wire cap on edge cases.
+                    const wireBytes = new TextEncoder().encode(serialized).length;
+                    if (wireBytes > RELAY_WIRE_MAX_BYTES) {
+                        notifyError(
+                            `Encrypted payload (${formatBytes(wireBytes)}) exceeds the ${formatBytes(RELAY_WIRE_MAX_BYTES)} relay cap. Wait for peer-to-peer.`,
+                        );
+                        return;
+                    }
+                    socketStore.socket.emit(SocketEventTypes.SendRoom, { roomId, data: serialized });
+                    progress.detail = 'Server relay';
+                    notifySuccess('Encrypted contents sent (relay)');
+                }
+                cumulative += sendingCost;
+                progress.pct = 100;
+                progress.phase = 'Sent';
+                progress.detail = 'The receiver is decrypting now';
             }
-            cumulative += sendingCost;
-            progress.pct = 100;
-            progress.phase = 'Sent';
-            progress.detail = 'The receiver is decrypting now';
         } catch (err) {
             console.error(err);
             notifyError('Failed to send: ' + (err instanceof Error ? err.message : 'unknown error'));
@@ -422,12 +553,23 @@ export default component$(() => {
         relay: 'dot dot--orange',
     };
 
+    const channelOpen = socketStore.channel?.readyState === 'open';
+    const fileSelected = Boolean(fileStore.file);
     const sendDisabled =
-        isEncrypting.value || peerStatus.value === 'waiting' || (signingEnabled.value && !fingerprint.value) || !messageText.value.trim();
+        isEncrypting.value ||
+        peerStatus.value === 'waiting' ||
+        (signingEnabled.value && !fingerprint.value) ||
+        (shareMode.value === 'text' && !messageText.value.trim()) ||
+        (shareMode.value === 'file' && (!fileSelected || !channelOpen));
 
-    const contentBytes = new TextEncoder().encode(messageText.value || '').length;
+    const contentBytes =
+        shareMode.value === 'file'
+            ? fileMeta.size
+            : new TextEncoder().encode(messageText.value || '').length;
     const estimatedMs = estimateEncryptionDurationMs(selectedDuration.value, contentBytes);
     const baselineEstimate = encryptionDurationEstimates[selectedDuration.value];
+    const willUseRelay = !channelOpen;
+    const overRelayLimit = willUseRelay && shareMode.value === 'text' && contentBytes > RELAY_PLAINTEXT_MAX_BYTES;
 
     // Build the share URL based on the picked format. `compact` (URL form) is
     // the only mode that puts the fingerprint *in* the link — the others ship
@@ -498,19 +640,101 @@ export default component$(() => {
             </section>
 
             <form preventdefault:submit class="surface stack" onSubmit$={handleSendContentsSubmit$}>
-                <TextAreaInput
-                    name="text"
-                    label="Secret text"
-                    defaultValue=""
-                    onInput$={$((_: Event, el: HTMLTextAreaElement) => (messageText.value = el.value))}
-                />
-                <div class="meta-row">
-                    <span>{contentBytes.toLocaleString()} bytes</span>
-                    <span>
-                        Estimate: <span class="mono">{formatDurationMs(estimatedMs)}</span>
-                        <span class="muted"> (tier baseline {baselineEstimate})</span>
-                    </span>
+                <div class="row gap">
+                    <Button
+                        type="button"
+                        variant={shareMode.value === 'text' ? 'primary' : 'ghost'}
+                        onClick$={$(() => (shareMode.value = 'text'))}
+                    >
+                        Text
+                    </Button>
+                    <Button
+                        type="button"
+                        variant={shareMode.value === 'file' ? 'primary' : 'ghost'}
+                        onClick$={$(() => (shareMode.value = 'file'))}
+                        disabled={!channelOpen}
+                    >
+                        File
+                    </Button>
+                    {shareMode.value === 'file' && !channelOpen && (
+                        <span class="muted small">File mode is disabled until the peer link is up.</span>
+                    )}
                 </div>
+
+                {shareMode.value === 'text' ? (
+                    <>
+                        <TextAreaInput
+                            name="text"
+                            label="Secret text"
+                            defaultValue=""
+                            onInput$={$((_: Event, el: HTMLTextAreaElement) => (messageText.value = el.value))}
+                        />
+                        <div class="meta-row">
+                            <span class={overRelayLimit ? 'callout callout--warn' : ''}>
+                                {willUseRelay
+                                    ? `${formatBytes(contentBytes)} / ${formatBytes(RELAY_PLAINTEXT_MAX_BYTES)} · server relay`
+                                    : `${formatBytes(contentBytes)} · peer-to-peer (no relay limit)`}
+                            </span>
+                            <span>
+                                Estimate: <span class="mono">{formatDurationMs(estimatedMs)}</span>
+                                <span class="muted"> (tier baseline {baselineEstimate})</span>
+                            </span>
+                        </div>
+                    </>
+                ) : (
+                    <div class="stack">
+                        <label class="label">Pick a file</label>
+                        <input
+                            type="file"
+                            onChange$={$((_: Event, el: HTMLInputElement) => {
+                                const f = el.files?.[0] ?? null;
+                                if (!f) {
+                                    fileStore.file = null;
+                                    fileMeta.name = '';
+                                    fileMeta.size = 0;
+                                    fileMeta.mime = '';
+                                    return;
+                                }
+                                if (f.size > FILE_MAX_BYTES) {
+                                    notifyError(`File is too large — limit is ${formatBytes(FILE_MAX_BYTES)}`);
+                                    el.value = '';
+                                    return;
+                                }
+                                fileStore.file = noSerialize(f);
+                                fileMeta.name = f.name;
+                                fileMeta.size = f.size;
+                                fileMeta.mime = f.type || 'application/octet-stream';
+                            })}
+                        />
+                        {fileSelected && (
+                            <div class="meta-row">
+                                <span>
+                                    <strong>{fileMeta.name}</strong>{' '}
+                                    <span class="muted small">{fileMeta.mime || 'application/octet-stream'}</span>
+                                </span>
+                                <span>
+                                    {formatBytes(fileMeta.size)} / {formatBytes(FILE_MAX_BYTES)}
+                                    <Button
+                                        type="button"
+                                        variant="ghost"
+                                        onClick$={$(() => {
+                                            fileStore.file = null;
+                                            fileMeta.name = '';
+                                            fileMeta.size = 0;
+                                            fileMeta.mime = '';
+                                        })}
+                                    >
+                                        Clear
+                                    </Button>
+                                </span>
+                            </div>
+                        )}
+                        <p class="hint">
+                            Files are encrypted in your browser with the same cascade as text and streamed peer-to-peer over WebRTC.
+                            The relay is never used for files.
+                        </p>
+                    </div>
+                )}
 
                 <SelectInput
                     name="encryptionDuration"
@@ -577,17 +801,35 @@ export default component$(() => {
                 )}
 
                 <div class="row gap">
-                    <Button type="submit" disabled={sendDisabled}>
-                        {isEncrypting.value ? 'Encrypting & sending…' : 'Send Contents'}
+                    <Button type="submit" disabled={sendDisabled || overRelayLimit}>
+                        {isEncrypting.value
+                            ? 'Encrypting & sending…'
+                            : shareMode.value === 'file'
+                              ? 'Send file'
+                              : 'Send Contents'}
                     </Button>
                     {!isEncrypting.value && peerStatus.value === 'waiting' && (
                         <span class="muted small">Send is disabled until the receiver joins.</span>
                     )}
-                    {!isEncrypting.value && peerStatus.value !== 'waiting' && !messageText.value.trim() && (
+                    {!isEncrypting.value && peerStatus.value !== 'waiting' && shareMode.value === 'text' && !messageText.value.trim() && (
                         <span class="muted small">Type a secret to enable Send.</span>
                     )}
-                    {!isEncrypting.value && peerStatus.value !== 'waiting' && messageText.value.trim() && (
-                        <span class="muted small">Estimated time for current message: {formatDurationMs(estimatedMs)}</span>
+                    {!isEncrypting.value && peerStatus.value !== 'waiting' && shareMode.value === 'file' && !fileSelected && (
+                        <span class="muted small">Pick a file to enable Send.</span>
+                    )}
+                    {!isEncrypting.value && peerStatus.value !== 'waiting' && shareMode.value === 'file' && fileSelected && !channelOpen && (
+                        <span class="muted small">Waiting for the peer link before file send is allowed.</span>
+                    )}
+                    {!isEncrypting.value && peerStatus.value !== 'waiting' && shareMode.value === 'text' && messageText.value.trim() && (
+                        <span class="muted small">
+                            Estimated time for current message: {formatDurationMs(estimatedMs)}
+                            {overRelayLimit && ' — over relay limit'}
+                        </span>
+                    )}
+                    {!isEncrypting.value && peerStatus.value !== 'waiting' && shareMode.value === 'file' && fileSelected && channelOpen && (
+                        <span class="muted small">
+                            Estimated time for this file: {formatDurationMs(estimatedMs)}
+                        </span>
                     )}
                 </div>
             </form>
