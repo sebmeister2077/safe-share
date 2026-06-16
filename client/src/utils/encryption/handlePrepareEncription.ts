@@ -142,9 +142,9 @@ type GetOutputForTuple<
     Tuple extends readonly EncryptionTypesThatRequireInputs[],
     Iterator extends number[] = [],
 > = Iterator['length'] extends Tuple['length']
-    ? [{ type: Tuple[Iterator['length']]; keys: OutputMapping[Tuple[Iterator['length']] & EncryptionTypesThatRequireInputs] }]
+    ? [{ type: Tuple[Iterator['length']]; keys: OutputMapping[Tuple[Iterator['length']]] }]
     : [
-        { type: Tuple[Iterator['length']]; keys: OutputMapping[Tuple[Iterator['length']] & EncryptionTypesThatRequireInputs] },
+        { type: Tuple[Iterator['length']]; keys: OutputMapping[Tuple[Iterator['length']]] },
         ...GetOutputForTuple<Tuple, [...Iterator, Iterator['length']]>,
     ];
 
@@ -155,4 +155,6 @@ type OutputMapping = {
     [EncryptionTypes.hpkeJs]: CryptoKey;
     [EncryptionTypes.ntru]: KeygenResultObject;
     [EncryptionTypes.mceliece]: KeygenResultObject;
+    [EncryptionTypes.hqc]: KeygenResultObject;
+    [EncryptionTypes.frodokem]: KeygenResultObject;
 };
