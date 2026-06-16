@@ -45,6 +45,7 @@ export type EncryptionOutput = {
     );
 export type EncryptDataInput =
     | MakeConditionalType<
+        // eslint-disable-next-line @typescript-eslint/no-empty-object-type
         {},
         | EncryptionTypes.sphincs
         | EncryptionTypes.supersphincs

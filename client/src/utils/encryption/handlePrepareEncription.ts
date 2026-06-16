@@ -129,10 +129,13 @@ export function getCascadingEncryptionTypesForDuration<D extends EncryptionDurat
     switch (duration) {
         case EncryptionDuration.UltraHigh:
             result.unshift(...encryptionDurationMappings[EncryptionDuration.UltraHigh])
+        // falls through
         case EncryptionDuration.High:
             result.unshift(...encryptionDurationMappings[EncryptionDuration.High])
+        // falls through
         case EncryptionDuration.Medium:
             result.unshift(...encryptionDurationMappings[EncryptionDuration.Medium])
+        // falls through
         case EncryptionDuration.Fast:
             result.unshift(...encryptionDurationMappings[EncryptionDuration.Fast])
     }

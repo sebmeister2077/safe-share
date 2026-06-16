@@ -20,5 +20,30 @@ export default defineConfig(() => {
         optimizeDeps: {
             exclude: ['@oqs/liboqs-js'],
         },
+        ssr: {
+            // These crypto libs pull in Node built-ins (libsodium, fs, crypto)
+            // and are only ever loaded client-side via dynamic imports. Keep
+            // them out of the SSR bundle so the Vercel Edge build doesn't try
+            // to resolve `node:fs` etc.
+            external: [
+                'sphincs',
+                'supersphincs',
+                'superdilithium',
+                'falcon-crypto',
+                'dilithium-crystals',
+                'ntru',
+                'mceliece',
+                'crystals-kyber-js',
+                '@oqs/liboqs-js',
+                'libsodium-sumo',
+                'libsodium-wrappers-sumo',
+                'hpke-js',
+                '@hpke/core',
+                '@hpke/common',
+                '@hpke/chacha20poly1305',
+                '@hpke/dhkem-x25519',
+                '@hpke/dhkem-x448',
+            ],
+        },
     };
 });
