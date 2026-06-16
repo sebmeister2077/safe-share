@@ -11,7 +11,7 @@ export default component$(() => {
             <StrengthTable />
             <PrivacyNote />
             <Faq />
-            <LinksSection />
+            {/* <LinksSection /> */}
         </div>
     );
 });
