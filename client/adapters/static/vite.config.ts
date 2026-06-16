@@ -10,6 +10,7 @@ export default extendConfig(baseConfig, () => {
                 input: ["src/entry.static.tsx", "@qwik-city-plan"],
             },
             outDir: "dist",
+            emptyOutDir: false,
         },
         plugins: [
             staticAdapter({
