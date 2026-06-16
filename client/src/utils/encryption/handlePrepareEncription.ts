@@ -142,9 +142,9 @@ type GetOutputForTuple<
     Tuple extends readonly EncryptionTypesThatRequireInputs[],
     Iterator extends number[] = [],
 > = Iterator['length'] extends Tuple['length']
-    ? [{ type: Tuple[Iterator['length']]; keys: OutputMapping[Tuple[Iterator['length']]] }]
+    ? [{ type: Tuple[Iterator['length']]; keys: OutputMapping[Tuple[Iterator['length']] & EncryptionTypesThatRequireInputs] }]
     : [
-        { type: Tuple[Iterator['length']]; keys: OutputMapping[Tuple[Iterator['length']]] },
+        { type: Tuple[Iterator['length']]; keys: OutputMapping[Tuple[Iterator['length']] & EncryptionTypesThatRequireInputs] },
         ...GetOutputForTuple<Tuple, [...Iterator, Iterator['length']]>,
     ];
 

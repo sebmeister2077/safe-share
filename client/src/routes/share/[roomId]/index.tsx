@@ -602,7 +602,11 @@ export default component$(() => {
             ? formatFingerprint(fingerprintBytes, fingerprintFormat.value)
             : undefined;
     const qrFingerprintLabel =
-        fingerprintFormat.value === 'numeric' ? 'Numeric verify code' : fingerprintFormat.value === 'alpha' ? 'Alphanumeric verify code' : undefined;
+        fingerprintFormat.value === 'numeric'
+            ? 'Numeric verify code'
+            : fingerprintFormat.value === 'alpha'
+              ? 'Alphanumeric verify code'
+              : undefined;
 
     return (
         <div class="page">
@@ -639,11 +643,7 @@ export default component$(() => {
                     <Button onClick$={handleCopyRoomClick$} variant="secondary">
                         Copy link
                     </Button>
-                    <Button
-                        type="button"
-                        variant="ghost"
-                        onClick$={$(() => (showQr.value = !showQr.value))}
-                    >
+                    <Button type="button" variant="ghost" onClick$={$(() => (showQr.value = !showQr.value))}>
                         {showQr.value ? 'Hide QR' : 'Show QR'}
                     </Button>
                 </div>

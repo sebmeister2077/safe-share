@@ -24,7 +24,7 @@ export default component$(<Id extends string | number = string>({ name, label = 
     const activeDescription = values.find((v) => v.id === selected.value)?.description;
 
     const handleChange$ = $((e: QwikChangeEvent<HTMLSelectElement>) => {
-        const raw = e.target.value;
+        const raw = (e.target as HTMLSelectElement).value;
         // Preserve numeric ids (the union allows numbers).
         const next = (typeof values[0]?.id === 'number' ? Number(raw) : raw) as Id;
         selected.value = next;
