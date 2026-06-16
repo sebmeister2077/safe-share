@@ -43,6 +43,7 @@ import {
     fingerprintBytesForPublicKey,
     fingerprintForPublicKey,
     type FingerprintFormat,
+    formatFingerprint,
     loadSigningKeys,
     packForWire,
     packTextEnvelope,
@@ -55,6 +56,7 @@ import {
 } from '~/utils/transport/payload';
 import { createSenderPeer, waitForDrain } from '~/utils/transport/webrtc';
 import FingerprintDisplay from '~/components/fingerprint/FingerprintDisplay';
+import ShareQr from '~/components/share-qr';
 import {
     FILE_CHUNK_BYTES,
     FILE_MAX_BYTES,
@@ -90,6 +92,10 @@ export default component$(() => {
     // to the receiver out of band.
     const fingerprintFormat = useSignal<FingerprintFormat>('compact');
     const signingEnabled = useSignal<boolean>(true);
+    // Toggle for the in-person QR handoff card. Off by default so the QR
+    // canvas only mounts (and lazy-loads the encoder) when the user asks
+    // for it.
+    const showQr = useSignal<boolean>(false);
     const peerStatus = useSignal<PeerStatus>('waiting');
     const receiverCount = useSignal<number>(0);
     const participantCount = useSignal<number>(0);
@@ -586,6 +592,18 @@ export default component$(() => {
     const remaining = Math.max(0, transferTimer.estimatedMs - elapsed);
     const overrun = elapsed > transferTimer.estimatedMs;
 
+    // Out-of-band fingerprint code shown next to the QR when the URL form
+    // doesn't already carry it. For `compact`, the URL is self-contained so
+    // we leave this empty; for `numeric` / `alpha` the receiver still needs
+    // the spoken code to pin the signing key.
+    const fingerprintBytes = fingerprintBytesStore.bytes;
+    const qrFingerprintCode =
+        signingEnabled.value && fingerprintBytes && fingerprintFormat.value !== 'compact'
+            ? formatFingerprint(fingerprintBytes, fingerprintFormat.value)
+            : undefined;
+    const qrFingerprintLabel =
+        fingerprintFormat.value === 'numeric' ? 'Numeric verify code' : fingerprintFormat.value === 'alpha' ? 'Alphanumeric verify code' : undefined;
+
     return (
         <div class="page">
             <header class="page__header">
@@ -621,6 +639,13 @@ export default component$(() => {
                     <Button onClick$={handleCopyRoomClick$} variant="secondary">
                         Copy link
                     </Button>
+                    <Button
+                        type="button"
+                        variant="ghost"
+                        onClick$={$(() => (showQr.value = !showQr.value))}
+                    >
+                        {showQr.value ? 'Hide QR' : 'Show QR'}
+                    </Button>
                 </div>
                 <p class="hint">
                     {!signingEnabled.value
@@ -631,6 +656,14 @@ export default component$(() => {
                             ? 'The link no longer contains the fingerprint. Read the numeric code below to the recipient over a separate channel (in person, phone call, video meeting).'
                             : 'The link no longer contains the fingerprint. Tell the recipient the alphanumeric code below over a separate channel (in person, phone, video meeting).'}
                 </p>
+                {showQr.value && (
+                    <ShareQr
+                        url={shareUrl}
+                        fingerprintCode={qrFingerprintCode}
+                        fingerprintLabel={qrFingerprintLabel}
+                        onClose$={$(() => (showQr.value = false))}
+                    />
+                )}
             </section>
 
             <form preventdefault:submit class="surface stack" onSubmit$={handleSendContentsSubmit$}>

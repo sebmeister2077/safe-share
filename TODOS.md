@@ -15,7 +15,9 @@
 
 -"Drop box" mode (asynchronous send). Sender uploads ciphertext + receiver public key while receiver is offline; receiver pulls when they show up. Server still can't read it. Solves the "both online at once" UX limitation.
 
--QR code handoff. Render the room link + one-time code as a QR for in-person sharing, which is the most realistic "trusted out-of-band channel."
+-✅ QR code handoff. Render the room link + one-time code as a QR for in-person sharing, which is the most realistic "trusted out-of-band channel."
+
+  Implemented: the sender's share view has a "Show QR" toggle next to the link. The QR encodes the current share URL (so `compact` is fully self-contained; `numeric` / `alpha` show the spoken verify code beside the QR). See [docs/signing-and-fingerprint.md#qr-handoff](docs/signing-and-fingerprint.md#qr-handoff).
 
 
 ## Reliability & ops

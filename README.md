@@ -42,7 +42,7 @@ The goal is resistance against *"harvest now, decrypt later"* attacks: an advers
 There are two roles: a **Sender** (shares the secret) and a **Receiver** (collects it). A short-lived **room** connects them.
 
 1. **Sender** opens a share page, which creates a room on the signaling server and produces a room link (optionally protected by a one-time code).
-2. **Sender** delivers the link to the **Receiver** out of band (chat, in person, etc.).
+2. **Sender** delivers the link to the **Receiver** out of band (chat, in person, etc.). For in-person handoff, the sender can also display the link as a QR code so the receiver's phone camera opens it directly — see [signing-and-fingerprint.md](docs/signing-and-fingerprint.md#qr-handoff).
 3. **Receiver** opens the link and joins the room.
 4. The two clients perform a **key exchange**: the receiver generates key pairs for the KEM algorithms and sends only its **public** keys to the sender (private keys never leave the receiver).
 5. **Sender** encrypts the payload through the selected cascade of algorithms and transmits the ciphertext.

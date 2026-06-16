@@ -24,6 +24,17 @@ The numeric form keeps 8 bytes (64 bits) of the digest; alpha keeps 10 bytes (80
 
 64 bits of preimage resistance is enough for a once-per-room comparison at sub-cryptographic threat models (a remote attacker has to forge a Dilithium key whose fingerprint collides at 8 bytes — 2^64 work). For a stronger out-of-band check at the cost of length, use compact.
 
+## QR handoff
+
+For in-person sharing, the sender can flip on the **Show QR** toggle next to the share link. The QR encodes whatever URL is currently displayed, so:
+
+- With format `compact`, the QR is fully self-contained — scanning it on the receiver's phone opens the room link with the fingerprint already pinned. No spoken code is required.
+- With format `numeric` or `alpha`, the URL omits the fingerprint by design. The QR carries the URL; the readable verify code is shown directly under the QR for the sender to read aloud once the receiver has scanned. This preserves the OOB property even though the QR is shown next to the code.
+
+The QR component (`client/src/components/qr-code/index.tsx`) lazy-imports the encoder on first render so it doesn't enter the SSR bundle, and the `ShareQr` card (`client/src/components/share-qr/index.tsx`) only mounts while the toggle is open.
+
+The QR is a **trusted out-of-band channel only when the receiver's camera reads it directly off the sender's screen.** A photo of the QR in a chat app has the same threat model as the URL itself — a MITM on that channel could substitute the image. In that case keep using `numeric` / `alpha` and read the verify code on a separate channel.
+
 ## Wire envelope
 
 `packForWire(payload, signer)` returns one of:

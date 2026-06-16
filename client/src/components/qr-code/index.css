@@ -1,0 +1,22 @@
+.qr {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: #ffffff;
+    padding: 10px;
+    border-radius: 12px;
+    border: 1px solid var(--border-soft);
+    box-shadow: 0 1px 0 rgba(0, 0, 0, 0.05);
+}
+
+.qr canvas {
+    display: block;
+    /* Crisp scaling on HiDPI when the canvas internal size differs from the CSS size. */
+    image-rendering: pixelated;
+}
+
+.qr__error {
+    margin: 6px 0 0;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+}
