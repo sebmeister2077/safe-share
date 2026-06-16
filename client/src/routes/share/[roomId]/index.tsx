@@ -64,6 +64,7 @@ import {
     RELAY_WIRE_MAX_BYTES,
     formatBytes,
 } from '~/constants/transportLimits';
+import { resolveSocketUrl } from '~/utils/transport/socketUrl';
 
 type PeerStatus = 'waiting' | 'connecting' | 'p2p-ready' | 'relay';
 type ShareMode = 'text' | 'file';
@@ -124,8 +125,7 @@ export default component$(() => {
     useVisibleTask$(({ track, cleanup }) => {
         track(() => roomId);
         shareCode.value = nanoid();
-        const apiURL: string = import.meta.env.PUBLIC_API_URL || 'http://localhost:3000';
-        const socket = io(apiURL);
+        const socket = io(resolveSocketUrl());
         cleanup(() => {
             socket.emit(SocketEventTypes.LeaveRoom);
             socket.disconnect();

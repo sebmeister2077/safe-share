@@ -23,7 +23,9 @@ export default component$(() => {
                     <p class="text-sm opacity-70">
                         Create a private room, write your message, and copy the link. Everything is encrypted before it leaves your browser.
                     </p>
-                    <Button onClick$={() => nav('/share/' + nanoid())}>Create room</Button>
+                    <Button type="button" onClick$={() => nav('/share/' + nanoid())}>
+                        Create room
+                    </Button>
                 </article>
 
                 <article class="flex flex-col gap-3 rounded-lg border border-white/10 bg-white/5 p-5">

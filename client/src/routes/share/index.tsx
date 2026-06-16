@@ -20,7 +20,9 @@ export default component$(() => {
                 <li>• Direct peer-to-peer transfer when possible (server never sees the ciphertext).</li>
                 <li>• Optional Dilithium signature pinned to the room URL for active-MITM protection.</li>
             </ul>
-            <Button onClick$={() => nav(loc.url.pathname.replace(/\/$/, '') + '/' + nanoid())}>Create room</Button>
+            <Button type="button" onClick$={() => nav(loc.url.pathname.replace(/\/$/, '') + '/' + nanoid())}>
+                Create room
+            </Button>
         </div>
     );
 });

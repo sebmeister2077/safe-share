@@ -24,6 +24,7 @@ import { createReceiverPeer } from '~/utils/transport/webrtc';
 import FingerprintDisplay from '~/components/fingerprint/FingerprintDisplay';
 import { type EncryptionDuration, encryptionDurationEstimates, formatDurationMs } from '~/enums/encryptionDuration';
 import { formatBytes } from '~/constants/transportLimits';
+import { resolveSocketUrl } from '~/utils/transport/socketUrl';
 import styles from './styles.css?inline';
 
 type ReceiveStatus =
@@ -113,8 +114,7 @@ export default component$(() => {
         } else if (fpMode === 'numeric' || fpMode === 'alpha') {
             fingerprintMode.value = fpMode;
         }
-        const apiURL: string = import.meta.env.PUBLIC_API_URL || 'http://localhost:3000';
-        const socket = io(apiURL);
+        const socket = io(resolveSocketUrl());
         cleanup(() => {
             socket.emit(SocketEventTypes.LeaveRoom);
             socket.disconnect();
@@ -575,11 +575,7 @@ export default component$(() => {
                         <form preventdefault:submit class="code-form" onSubmit$={handleSubmitCode$}>
                             <input
                                 class={`code-input code-input--${fingerprintMode.value}`}
-                                placeholder={
-                                    fingerprintMode.value === 'numeric'
-                                        ? '12345-67890-12345-67890'
-                                        : 'K3R9-7XQ2-MN8P-AB42'
-                                }
+                                placeholder={fingerprintMode.value === 'numeric' ? '12345-67890-12345-67890' : 'K3R9-7XQ2-MN8P-AB42'}
                                 value={codeInput.value}
                                 onInput$={(_, el) => {
                                     // Live format the code as the user types so it lines up
@@ -590,7 +586,10 @@ export default component$(() => {
                                         codeInput.value = grouped;
                                         el.value = grouped;
                                     } else {
-                                        const chars = el.value.replace(/[^0-9A-Za-z]/g, '').toUpperCase().slice(0, 16);
+                                        const chars = el.value
+                                            .replace(/[^0-9A-Za-z]/g, '')
+                                            .toUpperCase()
+                                            .slice(0, 16);
                                         const grouped = chars.replace(/(.{4})(?=.)/g, '$1-');
                                         codeInput.value = grouped;
                                         el.value = grouped;
@@ -599,7 +598,9 @@ export default component$(() => {
                                 autoComplete="off"
                                 spellcheck={false}
                                 inputMode={fingerprintMode.value === 'numeric' ? 'numeric' : 'text'}
-                                aria-label={fingerprintMode.value === 'numeric' ? 'Numeric verification code' : 'Alphanumeric verification code'}
+                                aria-label={
+                                    fingerprintMode.value === 'numeric' ? 'Numeric verification code' : 'Alphanumeric verification code'
+                                }
                                 maxLength={fingerprintMode.value === 'numeric' ? 23 : 19}
                             />
                             <Button type="submit" variant="secondary">
@@ -677,12 +678,12 @@ export default component$(() => {
                         />
                     </div>
                     <span class="muted small">
-                        <strong>{fileTransferStore.meta.name}</strong>{' '}
-                        <span class="muted">{fileTransferStore.meta.mime}</span> ·{' '}
+                        <strong>{fileTransferStore.meta.name}</strong> <span class="muted">{fileTransferStore.meta.mime}</span> ·{' '}
                         {formatBytes(
                             Math.min(
                                 fileTransferStore.meta.ciphertextBytes,
-                                fileTransferStore.received * (fileTransferStore.meta.ciphertextBytes / Math.max(1, fileTransferStore.meta.totalChunks)),
+                                fileTransferStore.received *
+                                    (fileTransferStore.meta.ciphertextBytes / Math.max(1, fileTransferStore.meta.totalChunks)),
                             ),
                         )}{' '}
                         / {formatBytes(fileTransferStore.meta.ciphertextBytes)} (ciphertext)
@@ -695,11 +696,7 @@ export default component$(() => {
                     <div class="card-row">
                         <h2 class="section-title">Received file</h2>
                         <div class="row gap">
-                            <a
-                                class="button button--primary"
-                                href={receivedFileStore.url}
-                                download={receivedFileStore.name}
-                            >
+                            <a class="button button--primary" href={receivedFileStore.url} download={receivedFileStore.name}>
                                 Save
                             </a>
                             <Button onClick$={handleClear$} variant="ghost">
@@ -709,8 +706,7 @@ export default component$(() => {
                     </div>
                     <div class="meta-row">
                         <span>
-                            <strong>{receivedFileStore.name}</strong>{' '}
-                            <span class="muted small">{receivedFileStore.mime}</span>
+                            <strong>{receivedFileStore.name}</strong> <span class="muted small">{receivedFileStore.mime}</span>
                         </span>
                         <span class="mono">{formatBytes(receivedFileStore.plaintextBytes)}</span>
                     </div>
