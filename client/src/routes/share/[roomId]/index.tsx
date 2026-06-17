@@ -523,7 +523,7 @@ export default component$(() => {
     });
 
     const handleCopyRoomClick$ = $(async () => {
-        const base = loc.url.href.replace('share', 'receive');
+        const base = loc.url.href.replace('/share/', '/receive/');
         const params: string[] = [`code=${encodeURIComponent(shareCode.value)}`];
         if (signingEnabled.value && fingerprint.value) {
             if (fingerprintFormat.value === 'compact') {
@@ -575,7 +575,7 @@ export default component$(() => {
     // the only mode that puts the fingerprint *in* the link — the others ship
     // only an `fp-mode` hint so the receiver knows to ask for the OOB code.
     const shareUrl = (() => {
-        const base = loc.url.href.replace('share', 'receive');
+        const base = loc.url.href.replace('/share/', '/receive/');
         const params: string[] = [`code=${encodeURIComponent(shareCode.value)}`];
         if (signingEnabled.value && fingerprint.value) {
             if (fingerprintFormat.value === 'compact') {
