@@ -37,6 +37,7 @@ type ReceiveStatus =
     | 'receiving-file'
     | 'decrypting'
     | 'received'
+    | 'aborted'
     | 'rejected';
 
 type RoomStatePayload = { participantCount: number; hasSender: boolean; receiverCount: number };
@@ -166,6 +167,25 @@ export default component$(() => {
             if (status.value === 'waiting-for-send' || status.value === 'sender-missing' || status.value === 'connecting') {
                 status.value = 'sending';
             }
+        });
+
+        socket.on(SocketEventTypes.SendAborted, () => {
+            // Sender cancelled the in-flight transfer. Clear the synchronized
+            // timer + any partially-received file state, surface a notice,
+            // and drop back to a passive waiting state. We don't touch a
+            // payload that already decrypted (status 'received') — abort only
+            // applies to the work in flight.
+            if (status.value === 'received') return;
+            notifyError('Sender aborted the transfer');
+            transferTimer.startedAt = 0;
+            transferTimer.estimatedMs = 0;
+            transferTimer.tier = 0;
+            fileTransferStore.meta = null;
+            fileTransferStore.chunks = null;
+            fileTransferStore.received = 0;
+            fileTransferStore.verified = false;
+            pendingPayload.value = '';
+            status.value = 'aborted';
         });
 
         const handleIncoming = async (serialized: string) => {
@@ -521,6 +541,7 @@ export default component$(() => {
         'receiving-file': 'Receiving file…',
         decrypting: 'Decrypting the cascade locally…',
         received: 'Secret received',
+        aborted: 'Sender aborted the transfer',
         rejected: 'Transfer rejected',
     };
     const statusDot: Record<ReceiveStatus, string> = {
@@ -533,6 +554,7 @@ export default component$(() => {
         'receiving-file': 'dot dot--info dot--pulse',
         decrypting: 'dot dot--info dot--pulse',
         received: 'dot dot--ok',
+        aborted: 'dot dot--warn',
         rejected: 'dot dot--danger',
     };
 

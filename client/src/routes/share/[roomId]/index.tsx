@@ -101,6 +101,10 @@ export default component$(() => {
     const receiverCount = useSignal<number>(0);
     const participantCount = useSignal<number>(0);
     const isEncrypting = useSignal<boolean>(false);
+    // AbortController for the in-flight send. Created at submit, exposed via
+    // a NoSerialize store so the Abort button (a separate $-handler) can
+    // signal the running encrypt/send pipeline to bail out.
+    const abortStore = useStore<{ ctrl: NoSerialize<AbortController> | null }>({ ctrl: null });
     const selectedDuration = useSignal<EncryptionDuration>(EncryptionDuration.Fast);
     const shareCode = useSignal<string>('');
     const messageText = useSignal<string>('');
@@ -268,6 +272,13 @@ export default component$(() => {
         const totalCost = prepCost + stepCosts.reduce((a, b) => a + b, 0) + signingCost + sendingCost;
         const toPct = (acc: number) => Math.min(99, (acc / totalCost) * 99);
 
+        const abortController = new AbortController();
+        abortStore.ctrl = noSerialize(abortController);
+        const abortSignal = abortController.signal;
+        const throwIfAborted = () => {
+            if (abortSignal.aborted) throw new DOMException('Aborted by user', 'AbortError');
+        };
+
         isEncrypting.value = true;
         progress.pct = 1;
         progress.phase = 'Asking receiver for public keys…';
@@ -322,10 +333,13 @@ export default component$(() => {
             // (libsodium init on first use can add tens of seconds).
             const prepareTimeoutMs = Math.max(3 * MINUTE_MS, transferEstimateMs * 5);
 
+            // Combine the user-driven abort with the prepare timeout so either
+            // can cancel the receiver-keygen wait.
+            const prepareSignal = AbortSignal.any([abortSignal, AbortSignal.timeout(prepareTimeoutMs)]);
             let encryptionInputs;
             try {
                 encryptionInputs = await handlePrepareEncryption(
-                    AbortSignal.timeout(prepareTimeoutMs),
+                    prepareSignal,
                     encryptionDuration,
                     socketStore.socket,
                     roomId,
@@ -333,6 +347,7 @@ export default component$(() => {
             } finally {
                 socketStore.socket.off(SocketEventTypes.KeygenProgress, onKeygenProgress);
             }
+            throwIfAborted();
             // Snap to the full receiver-keygen budget in case the slice math
             // undershot (events can be missed if the receiver lost the socket).
             cumulative = Math.max(cumulative, prepCost);
@@ -384,6 +399,7 @@ export default component$(() => {
             console.log(`[cascade] built encryptionOptions in ${Math.round(performance.now() - optsBuildStart)} ms; starting cascade`);
 
             const result = await encryptMultipleTimes(encodedData, encryptionOptions, ({ index, total, type, phase }) => {
+                throwIfAborted();
                 if (phase === 'before') {
                     progress.phase = `Layer ${index + 1} of ${total}: ${getTextForEncriptionType(type)}`;
                     progress.detail = 'Encrypting…';
@@ -448,6 +464,7 @@ export default component$(() => {
 
                 progress.phase = 'Sending file';
                 for (let i = 0; i < totalChunks; i++) {
+                    throwIfAborted();
                     const start = i * FILE_CHUNK_BYTES;
                     const end = Math.min(start + FILE_CHUNK_BYTES, ciphertext.byteLength);
                     const slice = ciphertext.subarray(start, end);
@@ -504,15 +521,25 @@ export default component$(() => {
                 progress.detail = 'The receiver is decrypting now';
             }
         } catch (err) {
-            console.error(err);
-            notifyError('Failed to send: ' + (err instanceof Error ? err.message : 'unknown error'));
-            progress.phase = 'Failed';
-            progress.detail = err instanceof Error ? err.message : 'Unknown error';
+            const aborted = err instanceof DOMException && err.name === 'AbortError';
+            if (aborted) {
+                notifyError('Send aborted');
+                progress.phase = 'Aborted';
+                progress.detail = 'Cancelled by user';
+                socketStore.socket?.emit(SocketEventTypes.SendAborted, { roomId });
+            } else {
+                console.error(err);
+                notifyError('Failed to send: ' + (err instanceof Error ? err.message : 'unknown error'));
+                progress.phase = 'Failed';
+                progress.detail = err instanceof Error ? err.message : 'Unknown error';
+            }
         } finally {
+            abortStore.ctrl = null;
             isEncrypting.value = false;
-            // Keep the bar visible briefly so the user can see "Sent", then reset.
+            // Keep the bar visible briefly so the user can see "Sent" or
+            // "Aborted", then reset.
             setTimeout(() => {
-                if (!isEncrypting.value && progress.pct === 100) {
+                if (!isEncrypting.value && (progress.pct === 100 || progress.phase === 'Aborted')) {
                     progress.pct = 0;
                     progress.phase = '';
                     progress.detail = '';
@@ -522,6 +549,12 @@ export default component$(() => {
                 }
             }, 4000);
         }
+    });
+
+    const handleAbortClick$ = $(() => {
+        const ctrl = abortStore.ctrl;
+        if (!ctrl || !isEncrypting.value) return;
+        ctrl.abort();
     });
 
     const handleCopyRoomClick$ = $(async () => {
@@ -833,6 +866,11 @@ export default component$(() => {
                     <Button type="submit" disabled={sendDisabled || overRelayLimit}>
                         {isEncrypting.value ? 'Encrypting & sending…' : shareMode.value === 'file' ? 'Send file' : 'Send Contents'}
                     </Button>
+                    {isEncrypting.value && (
+                        <Button type="button" variant="danger" onClick$={handleAbortClick$}>
+                            Abort
+                        </Button>
+                    )}
                     {!isEncrypting.value && peerStatus.value === 'waiting' && (
                         <span class="muted small">Send is disabled until the receiver joins.</span>
                     )}

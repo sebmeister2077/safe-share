@@ -4,7 +4,7 @@ type Props = {
     onClick$?: QRL<() => void>;
     type?: QwikIntrinsicElements['button']['type'];
     disabled?: boolean;
-    variant?: 'primary' | 'secondary' | 'ghost';
+    variant?: 'primary' | 'secondary' | 'ghost' | 'danger';
 };
 export default component$<Props>(({ onClick$, type = 'button', disabled = false, variant = 'primary' }) => {
     useStyles$(styles);

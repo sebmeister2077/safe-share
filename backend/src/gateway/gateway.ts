@@ -265,6 +265,19 @@ export class RoomGateway implements OnModuleInit, OnModuleDestroy {
             .emit(SocketEventTypes.SendStarted, { encryptionDuration, estimatedMs, startedAt: Date.now() });
     }
 
+    @SubscribeMessage(SocketEventTypes.SendAborted)
+    onSendAborted(@MessageBody('roomId') roomId: string, @ConnectedSocket() client: Socket) {
+        if (!this.abuseControl.consume(client, SocketEventTypes.SendAborted)) return;
+        const currentRoom = this.getCurrentUserRoom(client);
+        if (!currentRoom || currentRoom.senderId !== client.id) {
+            throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
+        }
+        this.touchRoom(currentRoom);
+        // Tells receivers the sender cancelled the in-flight transfer so they
+        // can clear the synchronized progress/timer view.
+        this.server.in(roomId).except(client.id).emit(SocketEventTypes.SendAborted, {});
+    }
+
     // --- WebRTC signaling relay (server only brokers; payload stays peer-to-peer) ---
     @SubscribeMessage(SocketEventTypes.WebRtcOffer)
     onWebRtcOffer(@MessageBody('roomId') roomId: string, @MessageBody('offer') offer: unknown, @ConnectedSocket() client: Socket) {
