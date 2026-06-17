@@ -41,7 +41,7 @@ export default component$(() => {
     return (
         <section class="flex flex-col gap-6">
             <div class="flex flex-col gap-3">
-                <h1 class="text-3xl font-semibold sm:text-4xl">Safe file share</h1>
+                <h1 class="text-3xl font-semibold sm:text-4xl">Safe share</h1>
                 <p class="text-base opacity-80 sm:text-lg">
                     A browser-only tool for sharing secrets that even a quantum computer (probably) can&apos;t crack. Pick a strength, send
                     the link, the recipient decrypts in their own tab.
