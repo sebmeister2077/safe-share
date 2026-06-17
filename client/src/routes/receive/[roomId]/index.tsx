@@ -114,7 +114,9 @@ export default component$(() => {
         } else if (fpMode === 'numeric' || fpMode === 'alpha') {
             fingerprintMode.value = fpMode;
         }
-        const socket = io(resolveSocketUrl());
+        const socket = io(resolveSocketUrl(), {
+            reconnectionAttempts: 1,
+        });
         cleanup(() => {
             socket.emit(SocketEventTypes.LeaveRoom);
             socket.disconnect();

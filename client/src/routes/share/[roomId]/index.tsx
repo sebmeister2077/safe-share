@@ -125,7 +125,9 @@ export default component$(() => {
     useVisibleTask$(({ track, cleanup }) => {
         track(() => roomId);
         shareCode.value = nanoid();
-        const socket = io(resolveSocketUrl());
+        const socket = io(resolveSocketUrl(), {
+            reconnectionAttempts: 1,
+        });
         cleanup(() => {
             socket.emit(SocketEventTypes.LeaveRoom);
             socket.disconnect();
