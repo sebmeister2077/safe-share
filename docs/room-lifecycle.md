@@ -11,7 +11,7 @@ type Room = {
   id: string;
   senderId: string;        // socket.id of the sender
   receiverIds: Set<string>;
-  validCodes: Set<string>; // one-time access codes (currently always-valid; see useOneTimeCodes)
+  validCodes: Set<string>; // join codes; each expires after codeCleanupTime (5 min)
   codeCleanupTime?: number;
   useOneTimeCodes: boolean;
   creatorIp: string;       // pinned at creation; used to roll back the per-IP room counter
@@ -26,27 +26,27 @@ There is no persistence. Restart the server and every room is gone — appropria
 
 ### Room mgmt
 
-- `CreateRoom { roomId, useOneTimeCodes }` — sender creates the room. The handler evicts any ghost room with a dead sender id, claims the channel, and adopts any receivers that joined ahead of time.
-- `JoinRoom { roomId, code }` — anyone joining (sender re-joins their own room too). The receiver is allowed to open the URL **before** the sender has clicked Create — the handler keeps them in the channel as `'sender-missing'` until `CreateRoom` fires.
+- `CreateRoom { roomId, useOneTimeCodes }` — sender creates the room. The handler evicts any ghost room with a dead sender id, claims the channel, and adopts sockets still in the channel (only receivers that already redeemed a valid code, e.g. before a sender reload, can be there).
+- `JoinRoom { roomId, code }` — receivers must present a currently valid `code`; otherwise the server replies `JoinRejected { reason: 'invalid-code' }` and the socket never enters the room channel. A receiver that opens the URL **before** the sender has created the room is parked outside the channel (`'sender-missing'`) and admitted or rejected as soon as the sender registers its code. The sender re-joining its own room needs no code.
 - `LeaveRoom` — explicit leave. Implicit leave on disconnect is in `socket.on('disconnect')`.
-- `CreateRoomCode { roomId, code }` — registers a one-time access code. If `room.codeCleanupTime` is set, the code is auto-removed after that many ms.
+- `CreateRoomCode { roomId, code, ttlMs? }` — sender-only; registers a join code. Codes expire after `room.codeCleanupTime` (5 min), or after `ttlMs` if smaller (a reloaded sender re-registering its existing code). The share page rotates to a fresh code and link when the old one expires. With `useOneTimeCodes` a code is also consumed on first use.
 
 ### Signaling
 
-- `WebRtcOffer { roomId, offer }` — sender → receiver (server forwards to everyone in the room except the sender).
-- `WebRtcAnswer { roomId, answer }` — receiver → sender.
-- `WebRtcIceCandidate { roomId, candidate }` — both directions.
+- `WebRtcOffer { to, offer }` — sender → one receiver of the sender's room (`to` must be in `receiverIds`).
+- `WebRtcAnswer { answer }` — receiver → sender; the server adds `from: <receiver socket id>`.
+- `WebRtcIceCandidate { to?, candidate }` — sender → the addressed receiver, or receiver → sender (tagged with `from`).
 
 ### Cascade key exchange
 
-- `RequestPublicRequestKey { roomId, encryptionTypes }` — sender → receiver. The receiver answers with public halves the sender will encrypt against.
-- `SendPublicRequestKey <bundle>` — receiver → sender. Carries the McEliece public key (~1.3 MB) on high tiers — this is why the gateway's `maxHttpBufferSize` is 16 MB.
+- `RequestPublicRequestKey { encryptionTypes, nonce }` — sender → receivers. The receiver answers with public halves the sender will encrypt against.
+- `SendPublicRequestKey { keys, mac }` — receiver → sender; the server adds `from`. `mac` is an HMAC-SHA256 over the room id, the sender's nonce and the key bundle, keyed by the secret in the share link's `#k=` fragment (which never reaches the server). The sender ignores any bundle whose MAC fails, so neither the server nor someone who only knows the room id can substitute keys. Carries the McEliece public key (~1.3 MB) on high tiers — this is why the gateway's `maxHttpBufferSize` is 16 MB.
 - `KeygenProgress <event>` — receiver → sender, used purely for progress UI on the sender's side (so a 9 s McEliece keygen doesn't freeze the progress bar).
 
 ### Payload
 
-- `SendStarted { roomId, encryptionDuration, estimatedMs }` — sender → receivers, syncs the timer card.
-- `SendRoom { roomId, data: string }` — relay fallback. **Capped at 3 MB on the wire**, server-enforced (see [size-limits.md](size-limits.md)).
+- `SendStarted { encryptionDuration, estimatedMs }` — sender → receivers, syncs the timer card.
+- `SendRoom { data: string }` — relay fallback, sender-only. **Capped at 3 MB on the wire**, server-enforced (see [size-limits.md](size-limits.md)).
 
 ### Status broadcast
 
@@ -70,7 +70,7 @@ A page refresh on the sender side is treated like a fresh connection — the new
 | `hasSender=true, count=2` | "Receiver joined — establishing direct connection". | "Connected — waiting for the sender to hit Send" or further if SendStarted fired. |
 | `hasSender=true, count>2` | "N receivers online" badge. Each receiver gets its own data channel. | Same as above per-receiver. |
 
-The server allows multiple receivers per room. The sender's data-channel state targets only the most recently connected receiver (the `UserConnected` handler creates a fresh `RTCPeerConnection`); earlier receivers fall through to the relay path. This is a v1 limitation — multi-receiver fanout would require parallel peer connections on the sender side.
+The server allows multiple receivers per room. The sender keeps one `RTCPeerConnection` per receiver socket and, at send time, uses the channel of the receiver whose key bundle authenticated (`from`); if that channel isn't open the payload falls back to the relay, where it is useless to anyone but that receiver. With three or more participants the share page shows a warning that must be dismissed before sending.
 
 ## Size-cap enforcement
 
@@ -78,13 +78,14 @@ The relay handler is the only place server-side that touches payload bytes:
 
 ```ts
 @SubscribeMessage(SocketEventTypes.SendRoom)
-onSendRoom(@MessageBody('roomId') roomId, @MessageBody('data') data: string, ...) {
+onSendRoom(@MessageBody('data') data: string, ...) {
+  const room = this.requireSenderRoom(client);
   if (typeof data !== 'string') throw 'BadRequest';
   if (Buffer.byteLength(data, 'utf8') > RELAY_WIRE_MAX_BYTES) {
-    console.warn(...);
+    this.logger.warn(...);
     throw 'PayloadTooLarge';
   }
-  this.server.to(roomId).except(client.id).emit(SocketEventTypes.SendRoom, data);
+  this.server.to(room.id).except(client.id).emit(SocketEventTypes.SendRoom, data);
 }
 ```
 
@@ -92,7 +93,9 @@ No other handler size-checks because no other handler relays a user-controlled p
 
 ## Authorization
 
-`getCurrentUserRoom(client)` matches the socket id against either `senderId` or `receiverIds`. Every handler that mutates state or relays a payload checks this and throws `Unauthorized` if the socket is not a member. There is no token-based auth — membership is derived from the socket connection itself, gated by the share URL (which carries the room id and optionally a one-time code).
+Relay handlers never trust a client-supplied room id. `requireSenderRoom(client)` / `requireReceiverRoom(client)` resolve the caller's own room and role, and every emit targets that room (or its sender) — so a member of one room cannot inject events into another, and receivers cannot send sender-only events (`SendRoom`, `RequestPublicRequestKey`, `SendStarted`, `SendAborted`, `WebRtcOffer`). Membership itself is gated by the join code in the share URL. Room ids are logged only as a truncated SHA-256 hash.
+
+Browser origins are restricted to `CLIENT_URL` (comma-separated) for both HTTP CORS and WebSocket upgrades (`allowRequest`). If `CLIENT_URL` is unset, any origin is allowed outside production and none in production.
 
 ## Abuse control
 

@@ -16,6 +16,7 @@ const DATA_CHANNEL_LABEL = 'secure-transfer';
 export type SenderPeer = {
     pc: RTCPeerConnection;
     channel: RTCDataChannel;
+    close: () => void;
 };
 
 // Sender-side helper: pause once the channel is congested and resume when it
@@ -41,9 +42,10 @@ function configureChannel(channel: RTCDataChannel) {
     }
 }
 
-// Sender side: creates the data channel and the WebRTC offer, then relies on the
-// socket for signaling (answer + ICE candidates).
-export function createSenderPeer(socket: Socket, roomId: string, onOpen?: () => void): SenderPeer {
+// Sender side: one peer per receiver socket. Offers and ICE candidates are
+// addressed to that receiver only, and answers/candidates from any other
+// socket are ignored, so a second room member cannot hijack this connection.
+export function createSenderPeer(socket: Socket, roomId: string, receiverId: string, onOpen?: () => void): SenderPeer {
     const pc = new RTCPeerConnection(RTC_CONFIG);
     const channel = pc.createDataChannel(DATA_CHANNEL_LABEL);
     configureChannel(channel);
@@ -51,31 +53,46 @@ export function createSenderPeer(socket: Socket, roomId: string, onOpen?: () => 
 
     pc.addEventListener('icecandidate', (event) => {
         if (event.candidate) {
-            socket.emit(SocketEventTypes.WebRtcIceCandidate, { roomId, candidate: event.candidate.toJSON() });
+            socket.emit(SocketEventTypes.WebRtcIceCandidate, { roomId, to: receiverId, candidate: event.candidate.toJSON() });
         }
     });
 
-    socket.on(SocketEventTypes.WebRtcAnswer, async ({ answer }: { answer: RTCSessionDescriptionInit }) => {
+    const onAnswer = async ({ answer, from }: { answer: RTCSessionDescriptionInit; from: string }) => {
+        if (from !== receiverId) return;
         if (!pc.currentRemoteDescription) await pc.setRemoteDescription(answer);
-    });
-    socket.on(SocketEventTypes.WebRtcIceCandidate, async ({ candidate }: { candidate: RTCIceCandidateInit }) => {
+    };
+    const onIceCandidate = async ({ candidate, from }: { candidate: RTCIceCandidateInit; from: string }) => {
+        if (from !== receiverId) return;
         try {
             await pc.addIceCandidate(candidate);
         } catch {
             /* candidate may arrive before remote description; ignored */
         }
-    });
+    };
+    socket.on(SocketEventTypes.WebRtcAnswer, onAnswer);
+    socket.on(SocketEventTypes.WebRtcIceCandidate, onIceCandidate);
 
     pc.createOffer()
         .then(async (offer) => {
             await pc.setLocalDescription(offer);
-            socket.emit(SocketEventTypes.WebRtcOffer, { roomId, offer });
+            socket.emit(SocketEventTypes.WebRtcOffer, { roomId, to: receiverId, offer });
         })
         .catch(() => {
             /* signaling failure; caller falls back to the relay */
         });
 
-    return { pc, channel };
+    const close = () => {
+        socket.off(SocketEventTypes.WebRtcAnswer, onAnswer);
+        socket.off(SocketEventTypes.WebRtcIceCandidate, onIceCandidate);
+        try {
+            channel.close();
+            pc.close();
+        } catch {
+            /* already closed */
+        }
+    };
+
+    return { pc, channel, close };
 }
 
 export type ReceiverHandlers = {

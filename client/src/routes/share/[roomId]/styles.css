@@ -354,3 +354,24 @@
     color: var(--accent);
     font-variant-numeric: tabular-nums;
 }
+
+.callout {
+    margin: 0;
+    padding: 12px 14px;
+    border-radius: 10px;
+    font-size: 0.85rem;
+    line-height: 1.5;
+    border: 1px solid var(--border-soft);
+    background: rgba(255, 255, 255, 0.03);
+    color: var(--text-secondary);
+}
+
+.callout strong {
+    color: var(--text-primary);
+}
+
+.callout--warn {
+    background: rgba(251, 191, 36, 0.08);
+    border-color: rgba(251, 191, 36, 0.3);
+    color: var(--warn);
+}

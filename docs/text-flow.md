@@ -12,32 +12,34 @@ sequenceDiagram
     actor R as Receiver browser
 
     S->>G: CreateRoom(roomId)
+    S->>G: CreateRoomCode(roomId, code)
     S->>G: JoinRoom(roomId)
     Note over S,G: Sender mints Dilithium signing keypair, derives fingerprint
 
-    R->>G: JoinRoom(roomId)
-    G->>S: UserConnected
+    R->>G: JoinRoom(roomId, code)
+    G->>S: UserConnected(receiverId)
     G->>R: RoomState(hasSender=true)
 
-    S->>G: WebRtcOffer
+    S->>G: WebRtcOffer(to=receiverId)
     G->>R: WebRtcOffer
     R->>G: WebRtcAnswer
-    G->>S: WebRtcAnswer
+    G->>S: WebRtcAnswer(from=receiverId)
     Note over S,R: ICE trickle, RTCDataChannel opens
 
     S->>S: User picks tier, types text, clicks Send
     S->>G: SendStarted(estimatedMs)
     G->>R: SendStarted
 
-    S->>G: RequestPublicRequestKey(types)
+    S->>G: RequestPublicRequestKey(types, nonce)
     G->>R: RequestPublicRequestKey
     R->>R: prepareKeygens (per type)
     R-->>G: KeygenProgress (×N, relayed to S for UI)
-    R->>G: SendPublicRequestKey(publicKeys)
-    G->>S: SendPublicRequestKey
+    R->>G: SendPublicRequestKey(keys, mac)
+    G->>S: SendPublicRequestKey(keys, mac, from)
+    S->>S: verify MAC with #k secret (drop forgeries)
 
     S->>S: encryptMultipleTimes (cascade)
-    S->>S: packForWire (Dilithium sign)
+    S->>S: packForWire (Dilithium sign, bound to roomId + keys digest)
 
     alt RTCDataChannel open
         S->>R: data channel: { kind:'text', wire }
@@ -60,13 +62,16 @@ sequenceDiagram
 1. Connect to the server (`socket.io-client`).
 2. Listen for `RoomState`, `UserConnected`, `UserDisconnected` **before** any emit.
 3. Eagerly mint a Dilithium keypair (`dilithium.keyPair()`), persist it in `sessionStorage` keyed by `roomId`, and derive the fingerprint. This is the sender's identity for the room — refreshing the page reuses it so URLs stay valid.
-4. Emit `CreateRoom` then `JoinRoom`.
+4. Load or create the per-room share session in `sessionStorage`: a join `code` (valid 5 min, rotated automatically) and a 32-byte link secret.
+5. Emit `CreateRoom`, `CreateRoomCode`, then `JoinRoom`.
 
-The receiver does the symmetric setup in [`client/src/routes/receive/[roomId]/index.tsx`](../client/src/routes/receive/%5BroomId%5D/index.tsx). It does **not** mint a Dilithium keypair — verification keys travel inside the wrapper, not separately. The receiver only needs the sender's fingerprint, read from the URL (`fp=`) or typed in OOB (`fp-mode=numeric|alpha`).
+The share link is `/receive/<roomId>?code=<code>[&fp=…|&fp-mode=…]#k=<secret>`. The fragment is never sent to any server.
+
+The receiver does the symmetric setup in [`client/src/routes/receive/[roomId]/index.tsx`](../client/src/routes/receive/%5BroomId%5D/index.tsx). It does **not** mint a Dilithium keypair — verification keys travel inside the wrapper, not separately. The receiver only needs the sender's fingerprint, read from the URL (`fp=`) or typed in OOB (`fp-mode=numeric|alpha`). It fails closed: a damaged `fp`, unknown `fp-mode`, or missing `code`/`#k` stops the page before connecting, and an expired or invalid code (`JoinRejected`) shows "link expired".
 
 ### 2. WebRTC handshake
 
-`createSenderPeer(socket, roomId, onOpen)` builds an `RTCPeerConnection`, creates a data channel (`label: 'secure-transfer'`), and emits `webrtc-offer`. The receiver listens for `webrtc-offer`, replies with `webrtc-answer`. ICE candidates trickle through `webrtc-ice-candidate`. When the channel transitions to `open`, the sender flips `peerStatus.value = 'p2p-ready'`.
+On every `UserConnected(receiverId)` the sender calls `createSenderPeer(socket, roomId, receiverId, onOpen)`, which builds an `RTCPeerConnection` for that receiver only, creates a data channel (`label: 'secure-transfer'`), and emits `webrtc-offer` addressed to it. Answers and candidates from other sockets are ignored. The receiver listens for `webrtc-offer`, replies with `webrtc-answer`. ICE candidates trickle through `webrtc-ice-candidate`. When the channel transitions to `open`, the sender flips `peerStatus.value = 'p2p-ready'`.
 
 If the channel doesn't open within 12 seconds, the UI flips to the `'relay'` label. The `readyState` check at send time is what actually picks the transport, not the label.
 
@@ -76,11 +81,11 @@ When the user clicks **Send**, the sender emits `SendStarted` with the estimated
 
 ### 4. Receiver-side keygen
 
-The cascade tiers above `Fast` use one or more KEMs that need a recipient public key. The sender emits `RequestPublicRequestKey(types)`; the server forwards to the receiver. The receiver runs [`prepareKeygens`](../client/src/utils/encryption/prepareKeyGens.ts) for each requested type (Kyber, NTRU, McEliece, HQC, FrodoKEM, plus HPKE) and stores the private halves in a `Record<EncryptionTypes, ...>` it never sends.
+The cascade tiers above `Fast` use one or more KEMs that need a recipient public key. The sender emits `RequestPublicRequestKey(types, nonce)`; the server forwards to the receiver. The receiver runs [`prepareKeygens`](../client/src/utils/encryption/prepareKeyGens.ts) for each requested type (Kyber, NTRU, McEliece, HQC, FrodoKEM, plus HPKE) and stores the private halves in a `Record<EncryptionTypes, ...>` it never sends.
 
 While that runs, the receiver pumps `KeygenProgress` events to the sender so its progress bar advances per keypair completion (Classic McEliece keygen is the dominant cost — see `/memories/repo/perf-notes.md`).
 
-The public halves come back as a single `SendPublicRequestKey` emit. McEliece's public key is ~1.3 MB raw — close to socket.io's stock 1 MB limit, which is why the gateway sets `maxHttpBufferSize = 16 MB`.
+The public halves come back as a single `SendPublicRequestKey { keys, mac }` emit, where `mac` is HMAC-SHA256 (keyed by the link's `#k` secret) over the room id, nonce and keys — see [`receiverAuth.ts`](../client/src/utils/encryption/receiverAuth.ts). The sender drops any response whose MAC fails and encrypts only to the first authenticated bundle; at send time it uses that receiver's data channel. McEliece's public key is ~1.3 MB raw — close to socket.io's stock 1 MB limit, which is why the gateway sets `maxHttpBufferSize = 16 MB`.
 
 ### 5. Cascade encryption
 
@@ -94,11 +99,12 @@ Each layer wraps the previous output, so the final ciphertext is decryptable onl
 
 ### 6. Sign + serialize
 
-`packForWire(payload, signer)`:
+`packForWire(payload, signer, { roomId, keysDigest })`:
 
 1. `serializePayload` — JSON-stringifies the payload, encoding every `Uint8Array` as `{ __bin: <base64> }` (chunked at 32 KB to avoid call-stack overflow on `String.fromCharCode(...)`).
-2. If `signer` is non-null, Dilithium-sign the inner string and wrap as `{ signed: true, publicKey, signedMessage }`.
-3. Otherwise wrap as `{ signed: false, inner }`. The receiver then sees `'downgrade'` if it had pinned a fingerprint, and rejects.
+2. Wrap it with its context `{ v: 1, roomId, keysDigest, payload }` (`keysDigest` is the SHA-256 of the receiver key bundle used), so a signature cannot be replayed into another room or onto another receiver.
+3. If `signer` is non-null, Dilithium-sign that string and wrap as `{ signed: true, publicKey, signedMessage }`.
+4. Otherwise wrap as `{ signed: false, inner }`. The receiver then sees `'downgrade'` if it had pinned a fingerprint, and rejects.
 
 ### 7. Send
 
@@ -122,11 +128,12 @@ The receiver listens for two sources:
 
 ### 9. Verify + decrypt + render
 
-`unpackFromWire(serialized, expectedFingerprintBytes)`:
+`unpackFromWire(serialized, expectedFingerprintBytes, { roomId, keysDigest })`:
 
 - If `expectedFingerprintBytes` is set, the wire **must** be signed. Falls back to `{ ok: false, reason: 'downgrade' }` otherwise.
 - The signed message's public key fingerprint must match the URL/OOB fingerprint (16 bytes for `compact`, 8 for `numeric`, 10 for `alpha` — comparison is over the leading bytes only).
 - `dilithium.open` recovers the inner JSON. If the signature is wrong, returns `'signature-invalid'`.
+- The recovered context must match this room (`'wrong-room'`) and the keys this receiver handed out (`'wrong-recipient'`).
 
 On success, `dencryptMultipleData` reverses the cascade using the stored private keys and `TextDecoder` produces the plaintext. The UI flips to `status === 'received'` and shows the text in a `<pre>`.
 
@@ -138,4 +145,6 @@ On success, `dencryptMultipleData` reverses the cascade using the stored private
 | `'fingerprint-mismatch'` | Sender's signing key changed (refresh) without re-sharing the URL, or active MITM. |
 | `'signature-invalid'` | Payload was tampered with on the wire. |
 | `'malformed'` | JSON parse failure — usually a corrupt relay frame. |
+| `'wrong-room'` | Payload was signed for a different room. |
+| `'wrong-recipient'` | Payload was encrypted to another receiver's keys (e.g. several receivers in one room). |
 | `'integrity-mismatch'` | (File path only) ciphertext SHA-256 didn't match meta. |

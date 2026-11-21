@@ -97,15 +97,15 @@ sequenceDiagram
 
     Sender->>Server: WebSocket connect + CreateRoom
     Sender-->>Receiver: Share room link (out of band)
-    Receiver->>Server: WebSocket connect + JoinRoom (+ code)
+    Receiver->>Server: WebSocket connect + JoinRoom (+ code, rejected if invalid/expired)
     Server-->>Sender: UserConnected
     Note over Sender,Receiver: Both in the room
 
     Sender->>Server: RequestPublicRequestKey (algorithms)
     Server->>Receiver: RequestPublicRequestKey
     Receiver->>Receiver: Generate KEM key pairs (keep private keys)
-    Receiver->>Server: SendPublicRequestKey (public keys only)
-    Server->>Sender: SendPublicRequestKey
+    Receiver->>Server: SendPublicRequestKey (public keys + MAC keyed by the link's #fragment secret)
+    Server->>Sender: SendPublicRequestKey (sender drops bundles whose MAC fails)
 
     Note over Sender,Receiver: Establish transport
     Sender->>Server: WebRTC offer / ICE
@@ -191,7 +191,7 @@ Server (`backend/.env`):
 
 ```
 PORT=3000
-CLIENT_URL=http://localhost:5173             # used to lock down CORS (planned)
+CLIENT_URL=http://localhost:5173             # allowed browser origin(s), comma-separated; required in production
 TRUST_PROXY=false                            # set true behind a reverse proxy to honour X-Forwarded-For for per-IP caps
 ```
 
@@ -201,7 +201,7 @@ TRUST_PROXY=false                            # set true behind a reverse proxy t
 
 **Implemented**
 - Room lifecycle over Socket.IO: create, join, leave, disconnect cleanup.
-- Access-code generation with expiry (one-time-code support scaffolded).
+- Join codes enforced on join, expiring after 5 minutes (one-time-code mode supported).
 - Public-key handshake events (`RequestPublicRequestKey` / `SendPublicRequestKey`).
 - Per-algorithm encrypt/decrypt primitives and a cascading `encryptMultipleTimes` / `dencryptMultipleData` pipeline.
 - "Encryption duration" tiers mapping to algorithm cascades.
@@ -213,7 +213,6 @@ TRUST_PROXY=false                            # set true behind a reverse proxy t
 - Signature vs. encryption roles are conflated (see [Cryptographic design](#cryptographic-design)).
 - No WebRTC transport yet (relay only).
 - File sending UI not built (text only so far).
-- CORS hardcoded to `*`; access-code validation commented out.
 - Firebase is initialized but unused; no persistence (rooms are in-memory).
 
 ---

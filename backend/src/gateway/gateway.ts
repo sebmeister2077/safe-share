@@ -1,17 +1,37 @@
 import { HttpException, HttpStatus, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { MessageBody, SubscribeMessage, WebSocketGateway, ConnectedSocket, WebSocketServer } from '@nestjs/websockets';
+import { createHash } from 'crypto';
 import { Socket, Server } from 'socket.io';
 import { ABUSE_LIMITS } from 'src/constants/abuse';
+import { isOriginAllowed } from 'src/constants/origins';
 import { MINUTE_MS } from 'src/constants/time';
 import { RELAY_WIRE_MAX_BYTES } from 'src/constants/transportLimits';
 import { SocketEventTypes } from 'src/enums/SocketEventTypes';
 import { Room } from 'src/models/Room';
 import { AbuseControlService } from './abuse-control.service';
+
+const MAX_ROOM_ID_LENGTH = 128;
+const MIN_CODE_LENGTH = 16;
+const MAX_CODE_LENGTH = 128;
+const MAX_NONCE_LENGTH = 128;
+export const ROOM_CODE_TTL_MS = MINUTE_MS * 5;
+
+function isBoundedString(value: unknown, min: number, max: number): value is string {
+    return typeof value === 'string' && value.length >= min && value.length <= max;
+}
+
+// Room ids double as join credentials, so they are never written to logs verbatim.
+function logId(roomId: string): string {
+    return createHash('sha256').update(String(roomId)).digest('hex').slice(0, 12);
+}
+
 @WebSocketGateway({
     cors: {
-        allowedHeaders: ['Access-Control-Allow-Origin'],
-        origin: process.env.CLIENT_URL || '*',
+        origin: (origin: string | undefined, cb: (err: Error | null, allow?: boolean) => void) => cb(null, isOriginAllowed(origin)),
     },
+    // socket.io's `cors` option only covers HTTP long-polling; WebSocket
+    // upgrades bypass CORS, so the origin is enforced here as well.
+    allowRequest: (req, cb) => cb(null, isOriginAllowed(req.headers.origin)),
     // Classic McEliece public keys are ~1.3 MB (mceliece8192128 is 1357824 B),
     // and the cascaded encrypted payload + signature can also exceed the
     // engine.io default of 1 MB. 16 MB gives plenty of headroom for the
@@ -25,6 +45,9 @@ export class RoomGateway implements OnModuleInit, OnModuleDestroy {
 
     private readonly logger = new Logger('RoomGateway');
     private activeRooms: Room[] = [];
+    // Receivers who opened the link before the sender registered the room
+    // and its code. They stay outside the socket.io channel until admitted.
+    private pendingJoins = new Map<string, { roomId: string; code: string }>();
     private sweeperHandle: NodeJS.Timeout | null = null;
 
     constructor(private readonly abuseControl: AbuseControlService) { }
@@ -45,6 +68,7 @@ export class RoomGateway implements OnModuleInit, OnModuleDestroy {
             this.logger.log(`connect ${currentId} (${this.abuseControl.ipOf(socket)})`);
             socket.on('disconnect', () => {
                 this.logger.log(`disconnect ${currentId}`);
+                this.pendingJoins.delete(currentId);
                 const receivingRoomIds = this.removeCurrentReceivingUserFromRooms(currentId);
                 receivingRoomIds.forEach((roomId) => {
                     this.server.to(roomId).emit(SocketEventTypes.UserDisconnected, { id: currentId, role: 'receiver' });
@@ -74,42 +98,63 @@ export class RoomGateway implements OnModuleInit, OnModuleDestroy {
     @SubscribeMessage(SocketEventTypes.JoinRoom)
     onJoinRoom(@MessageBody('roomId') roomId: string, @MessageBody('code') code: string, @ConnectedSocket() client: Socket) {
         if (!this.abuseControl.consume(client, SocketEventTypes.JoinRoom)) return;
-        const clientId = client.id;
-        // Always let the client into the socket.io channel so it gets state
-        // updates. The receiver is allowed to open the URL before the sender
-        // has created the room — they just sit in 'sender-missing' until
-        // CreateRoom fires.
-        client.join(roomId);
+        if (!isBoundedString(roomId, 1, MAX_ROOM_ID_LENGTH)) return;
         const room = this.getRoomById(roomId);
-        if (room) {
-            room.validCodes.delete(code);
-            if (clientId !== room.senderId) room.receiverIds.add(clientId);
-            this.touchRoom(room);
-            this.server.to(roomId).except(clientId).emit(SocketEventTypes.UserConnected, clientId);
+        if (room && room.senderId === client.id) {
+            client.join(roomId);
+            this.broadcastRoomState(roomId);
+            return;
         }
-        this.broadcastRoomState(roomId);
+        if (!isBoundedString(code, MIN_CODE_LENGTH, MAX_CODE_LENGTH)) {
+            this.rejectJoin(client, 'invalid-code');
+            return;
+        }
+        if (!room) {
+            // The receiver may open the URL before the sender has created the
+            // room. Park them outside the channel (so they can't observe room
+            // traffic) until the sender registers a matching code.
+            this.pendingJoins.set(client.id, { roomId, code });
+            client.emit(SocketEventTypes.RoomState, { participantCount: 0, hasSender: false, receiverCount: 0 });
+            return;
+        }
+        if (!this.redeemCode(room, code)) {
+            this.rejectJoin(client, 'invalid-code');
+            return;
+        }
+        this.admitReceiver(room, client);
     }
     @SubscribeMessage(SocketEventTypes.CreateRoomCode)
-    onCreateCode(@MessageBody('roomId') roomId: string, @MessageBody('code') code: string, @ConnectedSocket() client: Socket) {
+    onCreateCode(
+        @MessageBody('roomId') roomId: string,
+        @MessageBody('code') code: string,
+        @MessageBody('ttlMs') ttlMs: number,
+        @ConnectedSocket() client: Socket,
+    ) {
         if (!this.abuseControl.consume(client, SocketEventTypes.CreateRoomCode)) return;
+        if (!isBoundedString(code, MIN_CODE_LENGTH, MAX_CODE_LENGTH)) return;
         const room = this.getRoomById(roomId);
         if (!room || room.validCodes.has(code) || room.senderId !== client.id) return;
         // Without a cap a tampered client could push unbounded codes into the Set.
         if (room.validCodes.size >= ABUSE_LIMITS.perRoomCodes) {
-            this.logger.warn(`CreateRoomCode rejected for ${roomId}: per-room cap (${room.validCodes.size})`);
+            this.logger.warn(`CreateRoomCode rejected for room ${logId(roomId)}: per-room cap (${room.validCodes.size})`);
             return;
         }
         room.validCodes.add(code);
         this.touchRoom(room);
         if (room.codeCleanupTime) {
-            setTimeout(() => {
-                this.getRoomById(roomId)?.validCodes.delete(code);
-            }, room.codeCleanupTime);
+            // A reloaded sender re-registers its existing code with whatever
+            // lifetime it has left; it can only ever shorten the server TTL.
+            const lifetime =
+                Number.isFinite(ttlMs) && ttlMs > 0 ? Math.min(ttlMs, room.codeCleanupTime) : room.codeCleanupTime;
+            const timer = setTimeout(() => room.validCodes.delete(code), lifetime);
+            timer.unref?.();
         }
+        this.admitPendingJoins(room);
     }
 
     @SubscribeMessage(SocketEventTypes.LeaveRoom)
     onLeaveRoom(@ConnectedSocket() client: Socket) {
+        this.pendingJoins.delete(client.id);
         const leavingRooms = this.removeCurrentReceivingUserFromRooms(client.id);
         leavingRooms.forEach((roomId) => {
             client.leave(roomId);
@@ -121,6 +166,7 @@ export class RoomGateway implements OnModuleInit, OnModuleDestroy {
     @SubscribeMessage(SocketEventTypes.CreateRoom)
     onCreateRoom(@MessageBody("roomId") roomId: string, @MessageBody("useOneTimeCodes") useOneTimeCodes: boolean, @ConnectedSocket() client: Socket) {
         if (!this.abuseControl.consume(client, SocketEventTypes.CreateRoom)) return;
+        if (!isBoundedString(roomId, 1, MAX_ROOM_ID_LENGTH)) return;
         // Evict any room with this id whose sender is already gone. Without
         // this, a refresh-then-recreate leaves a ghost room with a dead
         // senderId and broadcastRoomState reports "Sender offline / 0 in
@@ -159,8 +205,9 @@ export class RoomGateway implements OnModuleInit, OnModuleDestroy {
         }
 
         client.join(roomId);
-        // Adopt anyone who was already sitting in the socket.io channel — they
-        // joined before the sender did and we want them tracked as receivers.
+        // Adopt anyone still sitting in the socket.io channel. Only sockets
+        // that previously redeemed a valid code for this room (e.g. before
+        // the sender reloaded) are ever let into the channel.
         const existingReceiverIds = new Set<string>();
         const channel = this.server.sockets.adapter.rooms.get(roomId);
         if (channel) {
@@ -175,7 +222,7 @@ export class RoomGateway implements OnModuleInit, OnModuleDestroy {
             senderId: client.id,
             receiverIds: existingReceiverIds,
             validCodes: new Set(),
-            codeCleanupTime: MINUTE_MS * 5,
+            codeCleanupTime: ROOM_CODE_TTL_MS,
             useOneTimeCodes,
             creatorIp,
             createdAt: now,
@@ -184,15 +231,15 @@ export class RoomGateway implements OnModuleInit, OnModuleDestroy {
         this.abuseControl.noteRoomCreated(creatorIp);
         this.broadcastRoomState(roomId);
     }
+    // Every relay below routes to the caller's *own* room (never a
+    // client-supplied room id) and checks the caller's role in it, so a member
+    // of one room cannot inject events into another.
     @SubscribeMessage(SocketEventTypes.SendRoom)
-    onSendRoom(@MessageBody('roomId') roomId: string, @MessageBody('data') data: string, @ConnectedSocket() client: Socket) {
+    onSendRoom(@MessageBody('data') data: string, @ConnectedSocket() client: Socket) {
         if (!this.abuseControl.consume(client, SocketEventTypes.SendRoom)) {
             throw new HttpException('Too many requests', HttpStatus.TOO_MANY_REQUESTS);
         }
-        const currentRoom = this.getCurrentUserRoom(client);
-        if (!currentRoom) {
-            throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
-        }
+        const room = this.requireSenderRoom(client);
         // Defence in depth: the client pre-flights this same limit, but a
         // tampered client could still attempt to use the relay as a high-volume
         // pipe between two peers. Reject anything larger than the wire cap and
@@ -203,35 +250,39 @@ export class RoomGateway implements OnModuleInit, OnModuleDestroy {
         }
         const byteLength = Buffer.byteLength(data, 'utf8');
         if (byteLength > RELAY_WIRE_MAX_BYTES) {
-            this.logger.warn(`Rejecting oversized SendRoom in room ${roomId}: ${byteLength} > ${RELAY_WIRE_MAX_BYTES}`);
+            this.logger.warn(`Rejecting oversized SendRoom in room ${logId(room.id)}: ${byteLength} > ${RELAY_WIRE_MAX_BYTES}`);
             throw new HttpException('Payload too large for relay', HttpStatus.PAYLOAD_TOO_LARGE);
         }
-        this.touchRoom(currentRoom);
-        this.server.to(roomId).except(client.id).emit(SocketEventTypes.SendRoom, data);
+        this.touchRoom(room);
+        this.server.to(room.id).except(client.id).emit(SocketEventTypes.SendRoom, data);
     }
 
     @SubscribeMessage(SocketEventTypes.RequestPublicRequestKey)
-    onRequestPublicRequestKey(@MessageBody('roomId') roomId: string, @MessageBody("encryptionTypes") encryptionTypes: any[], @ConnectedSocket() client: Socket) {
+    onRequestPublicRequestKey(
+        @MessageBody('encryptionTypes') encryptionTypes: unknown[],
+        @MessageBody('nonce') nonce: string,
+        @ConnectedSocket() client: Socket,
+    ) {
         if (!this.abuseControl.consume(client, SocketEventTypes.RequestPublicRequestKey)) return;
-        const currentRoom = this.getCurrentUserRoom(client);
-        if (!currentRoom) {
-            throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
+        const room = this.requireSenderRoom(client);
+        if (!Array.isArray(encryptionTypes) || !isBoundedString(nonce, 1, MAX_NONCE_LENGTH)) {
+            throw new HttpException('Malformed key request', HttpStatus.BAD_REQUEST);
         }
-        this.touchRoom(currentRoom);
-        this.server.in(roomId).except(client.id)
-            .emit(SocketEventTypes.RequestPublicRequestKey, { encryptionTypes });
+        this.touchRoom(room);
+        this.server.in(room.id).except(client.id).emit(SocketEventTypes.RequestPublicRequestKey, { encryptionTypes, nonce });
     }
 
     @SubscribeMessage(SocketEventTypes.SendPublicRequestKey)
-    onRequestPublicSendKey(@MessageBody() data: object, @ConnectedSocket() client: Socket) {
+    onRequestPublicSendKey(@MessageBody() data: Record<string, unknown>, @ConnectedSocket() client: Socket) {
         if (!this.abuseControl.consume(client, SocketEventTypes.SendPublicRequestKey)) return;
-        const currentRoom = this.getCurrentUserRoom(client);
-        if (!currentRoom) {
-            throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
+        const room = this.requireReceiverRoom(client);
+        if (!data || typeof data !== 'object' || Array.isArray(data)) {
+            throw new HttpException('Malformed key response', HttpStatus.BAD_REQUEST);
         }
-        this.touchRoom(currentRoom);
-        this.server.to(currentRoom.senderId)
-            .emit(SocketEventTypes.SendPublicRequestKey, data);
+        this.touchRoom(room);
+        // `from` is set server-side so the sender knows which receiver socket
+        // answered; the receiver's MAC is what actually authenticates the keys.
+        this.server.to(room.senderId).emit(SocketEventTypes.SendPublicRequestKey, { ...data, from: client.id });
     }
 
     @SubscribeMessage(SocketEventTypes.KeygenProgress)
@@ -239,76 +290,124 @@ export class RoomGateway implements OnModuleInit, OnModuleDestroy {
         if (!this.abuseControl.consume(client, SocketEventTypes.KeygenProgress)) return;
         // Bare relay from receiver to sender so the sender can animate the
         // "waiting for receiver" phase as each keypair finishes.
-        const currentRoom = this.getCurrentUserRoom(client);
-        if (!currentRoom) throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
-        this.touchRoom(currentRoom);
-        this.server.to(currentRoom.senderId).emit(SocketEventTypes.KeygenProgress, data);
+        const room = this.requireReceiverRoom(client);
+        this.touchRoom(room);
+        this.server.to(room.senderId).emit(SocketEventTypes.KeygenProgress, data);
     }
 
     @SubscribeMessage(SocketEventTypes.SendStarted)
     onSendStarted(
-        @MessageBody('roomId') roomId: string,
         @MessageBody('encryptionDuration') encryptionDuration: number,
         @MessageBody('estimatedMs') estimatedMs: number,
         @ConnectedSocket() client: Socket,
     ) {
         if (!this.abuseControl.consume(client, SocketEventTypes.SendStarted)) return;
-        const currentRoom = this.getCurrentUserRoom(client);
-        if (!currentRoom || currentRoom.senderId !== client.id) {
-            throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
-        }
-        this.touchRoom(currentRoom);
+        const room = this.requireSenderRoom(client);
+        this.touchRoom(room);
         // Tells receivers the sender just clicked Send so they can flip into a
         // synchronized progress/timer view. Bare relay — payload still goes
         // through SendRoom / WebRTC.
-        this.server.in(roomId).except(client.id)
+        this.server
+            .in(room.id)
+            .except(client.id)
             .emit(SocketEventTypes.SendStarted, { encryptionDuration, estimatedMs, startedAt: Date.now() });
     }
 
     @SubscribeMessage(SocketEventTypes.SendAborted)
-    onSendAborted(@MessageBody('roomId') roomId: string, @ConnectedSocket() client: Socket) {
+    onSendAborted(@ConnectedSocket() client: Socket) {
         if (!this.abuseControl.consume(client, SocketEventTypes.SendAborted)) return;
-        const currentRoom = this.getCurrentUserRoom(client);
-        if (!currentRoom || currentRoom.senderId !== client.id) {
-            throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
-        }
-        this.touchRoom(currentRoom);
+        const room = this.requireSenderRoom(client);
+        this.touchRoom(room);
         // Tells receivers the sender cancelled the in-flight transfer so they
         // can clear the synchronized progress/timer view.
-        this.server.in(roomId).except(client.id).emit(SocketEventTypes.SendAborted, {});
+        this.server.in(room.id).except(client.id).emit(SocketEventTypes.SendAborted, {});
     }
 
     // --- WebRTC signaling relay (server only brokers; payload stays peer-to-peer) ---
+    // Offers and sender-side candidates are addressed to one receiver of the
+    // sender's own room; receiver messages go to the sender tagged with `from`
+    // so it can match them to the right peer connection.
     @SubscribeMessage(SocketEventTypes.WebRtcOffer)
-    onWebRtcOffer(@MessageBody('roomId') roomId: string, @MessageBody('offer') offer: unknown, @ConnectedSocket() client: Socket) {
+    onWebRtcOffer(@MessageBody('to') to: string, @MessageBody('offer') offer: unknown, @ConnectedSocket() client: Socket) {
         if (!this.abuseControl.consume(client, SocketEventTypes.WebRtcOffer)) return;
-        const currentRoom = this.getCurrentUserRoom(client);
-        if (!currentRoom) throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
-        this.touchRoom(currentRoom);
-        this.server.in(roomId).except(client.id).emit(SocketEventTypes.WebRtcOffer, { offer });
+        const room = this.requireSenderRoom(client);
+        if (!room.receiverIds.has(to)) return;
+        this.touchRoom(room);
+        this.server.to(to).emit(SocketEventTypes.WebRtcOffer, { offer });
     }
 
     @SubscribeMessage(SocketEventTypes.WebRtcAnswer)
-    onWebRtcAnswer(@MessageBody('roomId') roomId: string, @MessageBody('answer') answer: unknown, @ConnectedSocket() client: Socket) {
+    onWebRtcAnswer(@MessageBody('answer') answer: unknown, @ConnectedSocket() client: Socket) {
         if (!this.abuseControl.consume(client, SocketEventTypes.WebRtcAnswer)) return;
-        const currentRoom = this.getCurrentUserRoom(client);
-        if (!currentRoom) throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
-        this.touchRoom(currentRoom);
-        this.server.in(roomId).except(client.id).emit(SocketEventTypes.WebRtcAnswer, { answer });
+        const room = this.requireReceiverRoom(client);
+        this.touchRoom(room);
+        this.server.to(room.senderId).emit(SocketEventTypes.WebRtcAnswer, { answer, from: client.id });
     }
 
     @SubscribeMessage(SocketEventTypes.WebRtcIceCandidate)
-    onWebRtcIceCandidate(@MessageBody('roomId') roomId: string, @MessageBody('candidate') candidate: unknown, @ConnectedSocket() client: Socket) {
+    onWebRtcIceCandidate(@MessageBody('to') to: string, @MessageBody('candidate') candidate: unknown, @ConnectedSocket() client: Socket) {
         if (!this.abuseControl.consume(client, SocketEventTypes.WebRtcIceCandidate)) return;
-        const currentRoom = this.getCurrentUserRoom(client);
-        if (!currentRoom) throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
-        this.touchRoom(currentRoom);
-        this.server.in(roomId).except(client.id).emit(SocketEventTypes.WebRtcIceCandidate, { candidate });
+        const senderRoom = this.getSenderRoom(client);
+        if (senderRoom) {
+            if (!senderRoom.receiverIds.has(to)) return;
+            this.touchRoom(senderRoom);
+            this.server.to(to).emit(SocketEventTypes.WebRtcIceCandidate, { candidate });
+            return;
+        }
+        const room = this.requireReceiverRoom(client);
+        this.touchRoom(room);
+        this.server.to(room.senderId).emit(SocketEventTypes.WebRtcIceCandidate, { candidate, from: client.id });
     }
 
-    private getCurrentUserRoom(client: Socket): Room | null {
-        const currentId = client.id;
-        return this.activeRooms.find((r) => r.senderId === currentId || r.receiverIds.has(currentId)) ?? null;
+    private getSenderRoom(client: Socket): Room | null {
+        return this.activeRooms.find((r) => r.senderId === client.id) ?? null;
+    }
+
+    private requireSenderRoom(client: Socket): Room {
+        const room = this.getSenderRoom(client);
+        if (!room) throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
+        return room;
+    }
+
+    private requireReceiverRoom(client: Socket): Room {
+        const room = this.activeRooms.find((r) => r.receiverIds.has(client.id));
+        if (!room) throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
+        return room;
+    }
+
+    private redeemCode(room: Room, code: string): boolean {
+        if (!room.validCodes.has(code)) return false;
+        if (room.useOneTimeCodes) room.validCodes.delete(code);
+        return true;
+    }
+
+    private admitReceiver(room: Room, client: Socket) {
+        this.pendingJoins.delete(client.id);
+        client.join(room.id);
+        room.receiverIds.add(client.id);
+        this.touchRoom(room);
+        this.server.to(room.id).except(client.id).emit(SocketEventTypes.UserConnected, client.id);
+        this.broadcastRoomState(room.id);
+    }
+
+    private rejectJoin(client: Socket, reason: 'invalid-code') {
+        this.pendingJoins.delete(client.id);
+        client.emit(SocketEventTypes.JoinRejected, { reason });
+    }
+
+    // Called whenever the sender registers a code: parked receivers holding a
+    // currently valid code get in, the rest are told their link is invalid.
+    private admitPendingJoins(room: Room) {
+        for (const [socketId, pending] of [...this.pendingJoins]) {
+            if (pending.roomId !== room.id) continue;
+            const socket = this.server.sockets.sockets.get(socketId);
+            if (!socket) {
+                this.pendingJoins.delete(socketId);
+                continue;
+            }
+            if (this.redeemCode(room, pending.code)) this.admitReceiver(room, socket);
+            else this.rejectJoin(socket, 'invalid-code');
+        }
     }
 
     private removeCurrentSendingUserRooms(currentId: string) {
@@ -352,7 +451,7 @@ export class RoomGateway implements OnModuleInit, OnModuleDestroy {
             if (reason) toReclaim.push({ room, reason });
         }
         for (const { room, reason } of toReclaim) {
-            this.logger.log(`reclaiming room ${room.id} (${reason})`);
+            this.logger.log(`reclaiming room ${logId(room.id)} (${reason})`);
             this.server.to(room.id).emit(SocketEventTypes.UserDisconnected, { id: room.senderId, role: 'sender' });
             this.server.to(room.id).emit(SocketEventTypes.LeaveRoom);
             this.destroyRoom(room);

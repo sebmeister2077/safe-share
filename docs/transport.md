@@ -63,8 +63,8 @@ Files are not allowed on the relay. The UI disables the “File” mode toggle u
 
 The server is *only* a signaling broker for WebRTC, plus a fallback relay. The events involved:
 
-- `webrtc-offer` — sender → receiver, starts the SDP handshake.
-- `webrtc-answer` — receiver → sender, completes it.
-- `webrtc-ice-candidate` — both directions, ICE trickle.
+- `webrtc-offer` — sender → one specific receiver (`to`), starts the SDP handshake.
+- `webrtc-answer` — receiver → sender (server tags it with `from`), completes it.
+- `webrtc-ice-candidate` — both directions, ICE trickle; addressed with `to` / tagged with `from` like the above.
 
 None of these carry payload data. Once `RTCDataChannel` opens, the data path is direct.

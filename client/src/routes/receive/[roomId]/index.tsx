@@ -10,8 +10,8 @@ import { EncryptionTypes } from '~/enums/encryptionTypes';
 import { prepareKeygens } from '~/utils/encryption/prepareKeyGens';
 import { SECOND_MS } from '~/constants/time';
 import { type EncryptionTypesThatRequireInputs } from '~/utils/encryption/handlePrepareEncription';
+import { keyBundlesDigest, macKeyBundles, readShareLinkSecret } from '~/utils/encryption/receiverAuth';
 import {
-    fingerprintBytesFromCompact,
     type FingerprintFormat,
     parseFingerprint,
     parseEnvelope,
@@ -38,7 +38,8 @@ type ReceiveStatus =
     | 'decrypting'
     | 'received'
     | 'aborted'
-    | 'rejected';
+    | 'rejected'
+    | 'link-invalid';
 
 type RoomStatePayload = { participantCount: number; hasSender: boolean; receiverCount: number };
 type SendStartedPayload = { encryptionDuration: EncryptionDuration; estimatedMs: number; startedAt: number };
@@ -48,6 +49,9 @@ export default component$(() => {
     const loc = useLocation();
     const socketStore = useStore<{ socket: NoSerialize<Socket> | null }>({ socket: null });
     const receiverKeysStore = useStore<{ keys: NoSerialize<Record<number, unknown>> | null }>({ keys: null });
+    // Digest of the public keys this tab last handed out; transfers must be bound to it.
+    const keysDigest = useSignal<string>('');
+    const linkProblem = useSignal<string>('');
     const receivedText = useSignal<string>('');
     const verificationStatus = useSignal<'verified' | 'unsigned' | ''>('');
     const status = useSignal<ReceiveStatus>('connecting');
@@ -105,16 +109,34 @@ export default component$(() => {
         //     read out face-to-face / over the phone.
         const fp = loc.url.searchParams.get('fp');
         const fpMode = loc.url.searchParams.get('fp-mode');
+        const joinCode = loc.url.searchParams.get('code');
+        // The fragment never reaches the server, so read it from the browser.
+        const linkSecret = readShareLinkSecret(window.location.hash);
+        const failLink = (message: string) => {
+            linkProblem.value = message;
+            status.value = 'link-invalid';
+        };
+        // Fail closed: a damaged trust anchor must not silently downgrade to
+        // accepting unsigned or unauthenticated transfers.
         if (fp) {
-            try {
-                expectedFingerprintStore.bytes = noSerialize(fingerprintBytesFromCompact(fp));
-            } catch {
-                /* malformed fp — leave bytes null and let the receiver see no-trust state */
+            const bytes = parseFingerprint(fp, 'compact');
+            if (!bytes) {
+                failLink('The signing fingerprint in this link is damaged. Ask the sender to copy the link again.');
+                return;
             }
+            expectedFingerprintStore.bytes = noSerialize(bytes);
             fingerprintMode.value = 'compact';
         } else if (fpMode === 'numeric' || fpMode === 'alpha') {
             fingerprintMode.value = fpMode;
+        } else if (fpMode !== null) {
+            failLink('This link has an unknown verification mode. Ask the sender to copy the link again.');
+            return;
         }
+        if (!joinCode || !linkSecret) {
+            failLink('This link is incomplete — make sure you copied all of it, including the part after "#".');
+            return;
+        }
+        const expectedContext = () => ({ roomId, keysDigest: keysDigest.value });
         const socket = io(resolveSocketUrl(), {
             reconnectionAttempts: 1,
         });
@@ -132,6 +154,11 @@ export default component$(() => {
             // RoomState broadcast. Until then, assume the worst (no sender)
             // so we don't sit on "Connecting…" forever if RoomState is lost.
             if (status.value === 'connecting') status.value = 'sender-missing';
+        });
+
+        socket.on(SocketEventTypes.JoinRejected, () => {
+            failLink('This link has expired or is no longer valid. Ask the sender for a fresh link.');
+            socket.disconnect();
         });
 
         socket.on(SocketEventTypes.RoomState, (state: RoomStatePayload) => {
@@ -204,7 +231,7 @@ export default component$(() => {
                 status.value = senderPresent.value ? 'waiting-for-send' : 'sender-missing';
                 return;
             }
-            const unpacked = await unpackFromWire(serialized, expectedFingerprintStore.bytes ?? null);
+            const unpacked = await unpackFromWire(serialized, expectedFingerprintStore.bytes ?? null, expectedContext());
             if (!unpacked.ok) {
                 status.value = 'rejected';
                 transferTimer.startedAt = 0;
@@ -230,6 +257,12 @@ export default component$(() => {
                         break;
                     case 'signature-invalid':
                         notifyError('Rejected: signature is invalid (data was tampered with)');
+                        break;
+                    case 'wrong-room':
+                        notifyError('Rejected: this transfer was made for a different room');
+                        break;
+                    case 'wrong-recipient':
+                        notifyError('Rejected: this transfer was encrypted for a different receiver');
                         break;
                     default:
                         notifyError('Received malformed data');
@@ -379,7 +412,7 @@ export default component$(() => {
                 return;
             }
             if (envelope.kind === 'file-meta') {
-                const unpacked = await unpackFromWire(envelope.wire, expectedFingerprintStore.bytes ?? null);
+                const unpacked = await unpackFromWire(envelope.wire, expectedFingerprintStore.bytes ?? null, expectedContext());
                 if (!unpacked.ok) {
                     notifyError(`File rejected: ${unpacked.reason}`);
                     status.value = 'rejected';
@@ -399,7 +432,7 @@ export default component$(() => {
                 return;
             }
             if (envelope.kind === 'file-end') {
-                const unpacked = await unpackFromWire(envelope.wire, expectedFingerprintStore.bytes ?? null);
+                const unpacked = await unpackFromWire(envelope.wire, expectedFingerprintStore.bytes ?? null, expectedContext());
                 if (!unpacked.ok) {
                     notifyError(`File-end rejected: ${unpacked.reason}`);
                     status.value = 'rejected';
@@ -436,7 +469,8 @@ export default component$(() => {
 
         socket.on(
             SocketEventTypes.RequestPublicRequestKey,
-            async ({ encryptionTypes }: Record<'encryptionTypes', EncryptionTypesThatRequireInputs[]>) => {
+            async ({ encryptionTypes, nonce }: { encryptionTypes: EncryptionTypesThatRequireInputs[]; nonce: string }) => {
+                if (!Array.isArray(encryptionTypes) || typeof nonce !== 'string' || !nonce) return;
                 status.value = 'preparing-keys';
                 const result = await prepareKeygens(AbortSignal.timeout(60 * SECOND_MS), encryptionTypes, (event) => {
                     // Forward keygen progress to the sender so its progress
@@ -459,7 +493,11 @@ export default component$(() => {
                         return { type: entry.type, publicKey: (entry.keys as { publicKey: Uint8Array }).publicKey };
                     }),
                 );
-                socket.emit(SocketEventTypes.SendPublicRequestKey, publicKeys);
+                // The MAC (keyed by the link's #fragment secret) proves to the
+                // sender that these keys come from someone holding the link.
+                const mac = await macKeyBundles(linkSecret, roomId, nonce, publicKeys);
+                keysDigest.value = await keyBundlesDigest(publicKeys);
+                socket.emit(SocketEventTypes.SendPublicRequestKey, { keys: publicKeys, mac });
                 // Public keys are out the door — sit and wait for the sender
                 // to finish encrypting.
                 status.value = 'waiting-for-send';
@@ -468,7 +506,7 @@ export default component$(() => {
         socket.on(SocketEventTypes.SendRoom, (data: string) => handleIncoming(data));
 
         // Listeners are all wired up — safe to join now.
-        socket.emit(SocketEventTypes.JoinRoom, { roomId: loc.params.roomId });
+        socket.emit(SocketEventTypes.JoinRoom, { roomId: loc.params.roomId, code: joinCode });
         socketStore.socket = noSerialize(socket);
         incomingRef.handle = noSerialize(handleIncoming);
 
@@ -543,6 +581,7 @@ export default component$(() => {
         received: 'Secret received',
         aborted: 'Sender aborted the transfer',
         rejected: 'Transfer rejected',
+        'link-invalid': 'This link cannot be used',
     };
     const statusDot: Record<ReceiveStatus, string> = {
         connecting: 'dot dot--info dot--pulse',
@@ -556,6 +595,7 @@ export default component$(() => {
         received: 'dot dot--ok',
         aborted: 'dot dot--warn',
         rejected: 'dot dot--danger',
+        'link-invalid': 'dot dot--danger',
     };
 
     return (
@@ -648,7 +688,7 @@ export default component$(() => {
                         </div>
                     )}
                 </section>
-            ) : (
+            ) : status.value === 'link-invalid' ? null : (
                 <p class="callout callout--warn">
                     No signing fingerprint in the URL — transfers will be accepted as unsigned. Ask the sender to enable signing for
                     active-MITM protection.
@@ -786,6 +826,12 @@ export default component$(() => {
                         <>
                             <strong>Decrypting the cascade…</strong>
                             <p>Each layer is unwrapped in reverse, locally.</p>
+                        </>
+                    )}
+                    {status.value === 'link-invalid' && (
+                        <>
+                            <strong>This link cannot be used.</strong>
+                            <p>{linkProblem.value}</p>
                         </>
                     )}
                     {status.value === 'rejected' && (

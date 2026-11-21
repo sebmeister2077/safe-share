@@ -17,8 +17,14 @@ import styles from './styles.css?inline';
 import { SocketEventTypes } from '~/enums/SocketEventTypes';
 import { type EncryptDataInput, encryptMultipleTimes } from '~/utils/encryption/encryptData';
 import { getDilithium, getHpkeSuite } from '~/utils/encryption/cryptoLazy';
-import { nanoid } from 'nanoid';
 import { CreateRoomDto } from '~/models/Room';
+import {
+    loadOrCreateShareSession,
+    randomToken,
+    ROOM_CODE_TTL_MS,
+    saveShareSession,
+    SHARE_LINK_SECRET_PARAM,
+} from '~/utils/encryption/receiverAuth';
 import Button from '~/components/button';
 import SelectInput from '~/components/inputs/SelectInput';
 import {
@@ -54,7 +60,7 @@ import {
     saveSigningKeys,
     type SignerKeys,
 } from '~/utils/transport/payload';
-import { createSenderPeer, waitForDrain } from '~/utils/transport/webrtc';
+import { createSenderPeer, type SenderPeer, waitForDrain } from '~/utils/transport/webrtc';
 import FingerprintDisplay from '~/components/fingerprint/FingerprintDisplay';
 import ShareQr from '~/components/share-qr';
 import {
@@ -70,12 +76,44 @@ type PeerStatus = 'waiting' | 'connecting' | 'p2p-ready' | 'relay';
 type ShareMode = 'text' | 'file';
 type RoomStatePayload = { participantCount: number; hasSender: boolean; receiverCount: number };
 
+// Rooms with more than sender + one receiver deserve a second look before
+// anything secret is sent.
+const CROWDED_ROOM_PARTICIPANTS = 3;
+
+function buildShareUrl(opts: {
+    href: string;
+    code: string;
+    linkSecret: string;
+    fingerprint: string;
+    signingEnabled: boolean;
+    format: FingerprintFormat;
+}): string {
+    const base = opts.href.split('#')[0].split('?')[0].replace('/share/', '/receive/');
+    const params: string[] = [`code=${encodeURIComponent(opts.code)}`];
+    if (opts.signingEnabled && opts.fingerprint) {
+        if (opts.format === 'compact') {
+            params.push(`fp=${encodeURIComponent(opts.fingerprint)}`);
+        } else {
+            params.push(`fp-mode=${opts.format}`);
+        }
+    }
+    // The fragment is never sent to any server; it authenticates the receiver's keys.
+    return `${base}?${params.join('&')}#${SHARE_LINK_SECRET_PARAM}=${opts.linkSecret}`;
+}
+
 export default component$(() => {
     useStylesScoped$(styles);
     const loc = useLocation();
-    const socketStore = useStore<{ socket: NoSerialize<Socket> | null; channel: NoSerialize<RTCDataChannel> | null }>({
+    // `peers` holds one WebRTC connection per receiver socket; `channel` is the
+    // most recent one and only drives UI hints and pre-flight checks.
+    const socketStore = useStore<{
+        socket: NoSerialize<Socket> | null;
+        channel: NoSerialize<RTCDataChannel> | null;
+        peers: NoSerialize<Map<string, SenderPeer>> | null;
+    }>({
         socket: null,
         channel: null,
+        peers: null,
     });
     // Sender's signing identity. Generated on mount so it's ready by the time
     // the user copies the URL or sends the payload. The fingerprint travels in
@@ -107,6 +145,11 @@ export default component$(() => {
     const abortStore = useStore<{ ctrl: NoSerialize<AbortController> | null }>({ ctrl: null });
     const selectedDuration = useSignal<EncryptionDuration>(EncryptionDuration.Fast);
     const shareCode = useSignal<string>('');
+    const codeIssuedAt = useSignal<number>(0);
+    const linkSecret = useSignal<string>('');
+    const clockMs = useSignal<number>(0);
+    // Participant count the sender last acknowledged in the crowded-room warning.
+    const crowdAcknowledgedAt = useSignal<number>(0);
     const messageText = useSignal<string>('');
     const shareMode = useSignal<ShareMode>('text');
     // Selected file lives in a NoSerialize store because Qwik can't serialize
@@ -128,7 +171,11 @@ export default component$(() => {
 
     useVisibleTask$(({ track, cleanup }) => {
         track(() => roomId);
-        shareCode.value = nanoid();
+        const session = loadOrCreateShareSession(roomId);
+        shareCode.value = session.code;
+        codeIssuedAt.value = session.codeIssuedAt;
+        linkSecret.value = session.linkSecret;
+        clockMs.value = Date.now();
         const socket = io(resolveSocketUrl(), {
             reconnectionAttempts: 1,
         });
@@ -146,12 +193,18 @@ export default component$(() => {
             participantCount.value = state.participantCount;
         });
 
-        socket.on(SocketEventTypes.UserConnected, function () {
+        const peers = new Map<string, SenderPeer>();
+        socketStore.peers = noSerialize(peers);
+        cleanup(() => peers.forEach((peer) => peer.close()));
+
+        socket.on(SocketEventTypes.UserConnected, function (receiverId: string) {
             peerStatus.value = 'connecting';
-            const { channel } = createSenderPeer(socket, roomId, () => {
+            peers.get(receiverId)?.close();
+            const peer = createSenderPeer(socket, roomId, receiverId, () => {
                 peerStatus.value = 'p2p-ready';
             });
-            socketStore.channel = noSerialize(channel);
+            peers.set(receiverId, peer);
+            socketStore.channel = noSerialize(peer.channel);
             // Hostile NAT fallback: if the data channel never opens, mark relay
             // as the active transport. The actual transport pick at send time
             // still prefers the channel if it eventually opens.
@@ -160,19 +213,43 @@ export default component$(() => {
             }, 12000);
         });
 
-        socket.on(SocketEventTypes.UserDisconnected, ({ role }: { id: string; role: 'sender' | 'receiver' }) => {
+        socket.on(SocketEventTypes.UserDisconnected, ({ id, role }: { id: string; role: 'sender' | 'receiver' }) => {
             if (role === 'receiver') {
                 notifyError('Receiver left the room');
-                peerStatus.value = 'waiting';
-                socketStore.channel?.close?.();
-                socketStore.channel = noSerialize(undefined as unknown as RTCDataChannel);
+                peers.get(id)?.close();
+                peers.delete(id);
+                const remaining = [...peers.values()].pop();
+                socketStore.channel = remaining ? noSerialize(remaining.channel) : null;
+                if (!remaining) peerStatus.value = 'waiting';
             }
         });
 
         const body: CreateRoomDto = { roomId, useOneTimeCodes: false };
         socket.emit(SocketEventTypes.CreateRoom, body);
+        // Room codes expire server-side after ROOM_CODE_TTL_MS. A reloaded
+        // page re-registers its still-valid code for the remaining lifetime,
+        // otherwise a fresh code (and therefore a fresh link) is issued.
+        const registerCode = () => {
+            const remaining = codeIssuedAt.value + ROOM_CODE_TTL_MS - Date.now();
+            if (remaining <= 0) {
+                shareCode.value = randomToken(16);
+                codeIssuedAt.value = Date.now();
+                saveShareSession(roomId, { code: shareCode.value, codeIssuedAt: codeIssuedAt.value, linkSecret: linkSecret.value });
+            }
+            socket.emit(SocketEventTypes.CreateRoomCode, {
+                roomId,
+                code: shareCode.value,
+                ttlMs: Math.max(1, codeIssuedAt.value + ROOM_CODE_TTL_MS - Date.now()),
+            });
+        };
+        registerCode();
         socket.emit(SocketEventTypes.JoinRoom, { roomId: loc.params.roomId });
         socketStore.socket = noSerialize(socket);
+        const codeInterval = window.setInterval(() => {
+            clockMs.value = Date.now();
+            if (clockMs.value >= codeIssuedAt.value + ROOM_CODE_TTL_MS) registerCode();
+        }, 1000);
+        cleanup(() => window.clearInterval(codeInterval));
 
         // Eagerly generate the Dilithium signing keypair (~3 s) so the user
         // isn't waiting on it when they click Send. We persist it per-room in
@@ -211,6 +288,10 @@ export default component$(() => {
         if (!encryptionDuration) return;
         if (peerStatus.value === 'waiting') {
             notifyError('No receiver has joined the room yet');
+            return;
+        }
+        if (participantCount.value >= CROWDED_ROOM_PARTICIPANTS && participantCount.value > crowdAcknowledgedAt.value) {
+            notifyError('Review the warning about extra people in the room before sending');
             return;
         }
 
@@ -337,12 +418,19 @@ export default component$(() => {
             // can cancel the receiver-keygen wait.
             const prepareSignal = AbortSignal.any([abortSignal, AbortSignal.timeout(prepareTimeoutMs)]);
             let encryptionInputs;
+            let warnedAboutForgedKeys = false;
             try {
                 encryptionInputs = await handlePrepareEncryption(
                     prepareSignal,
                     encryptionDuration,
                     socketStore.socket,
                     roomId,
+                    linkSecret.value,
+                    () => {
+                        if (warnedAboutForgedKeys) return;
+                        warnedAboutForgedKeys = true;
+                        notifyError('Ignored public keys that did not come from your share link (possible tampering)');
+                    },
                 );
             } finally {
                 socketStore.socket.off(SocketEventTypes.KeygenProgress, onKeygenProgress);
@@ -355,7 +443,8 @@ export default component$(() => {
             progress.phase = 'Encrypting cascade';
             progress.detail = '';
 
-            const publicKeyBundles = encryptionInputs as unknown as { type: EncryptionTypes; publicKey: Uint8Array }[];
+            const publicKeyBundles = encryptionInputs.bundles;
+            const wireContext = { roomId, keysDigest: encryptionInputs.keysDigest };
             console.log(
                 `[cascade] received ${publicKeyBundles.length} public key bundle(s); cascade order:`,
                 orderedEncryptionTypes.map((t) => getTextForEncriptionType(t)).join(' -> '),
@@ -427,7 +516,10 @@ export default component$(() => {
                 return;
             }
 
-            const channel = socketStore.channel;
+            // Only the receiver whose keys authenticated may get the payload
+            // over its peer connection; everyone else is left to the relay,
+            // where the ciphertext is useless to them.
+            const channel = socketStore.peers?.get(encryptionInputs.from)?.channel ?? null;
             const channelOpen = channel && channel.readyState === 'open';
 
             if (isFileTransfer) {
@@ -459,7 +551,7 @@ export default component$(() => {
                     ciphertextSha256,
                     layers: result.otherReturned as unknown as Array<Record<string, unknown>>,
                 };
-                const metaWire = await packForWire(packMetadataAsPayload(meta), signer);
+                const metaWire = await packForWire(packMetadataAsPayload(meta), signer, wireContext);
                 channel.send(packFileMetaEnvelope(metaWire));
 
                 progress.phase = 'Sending file';
@@ -476,7 +568,7 @@ export default component$(() => {
                     progress.pct = Math.min(99, ((i + 1) / totalChunks) * 99);
                     progress.detail = `${formatBytes(end)} / ${formatBytes(ciphertext.byteLength)}`;
                 }
-                const endWire = await packForWire(packMetadataAsPayload({ ciphertextSha256, totalChunks }), signer);
+                const endWire = await packForWire(packMetadataAsPayload({ ciphertextSha256, totalChunks }), signer, wireContext);
                 channel.send(packFileEndEnvelope(endWire));
                 cumulative += signingCost;
                 cumulative += sendingCost;
@@ -491,6 +583,7 @@ export default component$(() => {
                         layers: result.otherReturned as unknown as any[],
                     },
                     signer,
+                    wireContext,
                 );
                 cumulative += signingCost;
                 progress.pct = toPct(cumulative);
@@ -558,18 +651,14 @@ export default component$(() => {
     });
 
     const handleCopyRoomClick$ = $(async () => {
-        const base = loc.url.href.replace('/share/', '/receive/');
-        const params: string[] = [`code=${encodeURIComponent(shareCode.value)}`];
-        if (signingEnabled.value && fingerprint.value) {
-            if (fingerprintFormat.value === 'compact') {
-                params.push(`fp=${encodeURIComponent(fingerprint.value)}`);
-            } else {
-                params.push(`fp-mode=${fingerprintFormat.value}`);
-            }
-        }
-        const url = `${base}?${params.join('&')}`;
-        const body: CreateRoomDto = { roomId, useOneTimeCodes: false };
-        socketStore.socket?.emit(SocketEventTypes.CreateRoomCode, body);
+        const url = buildShareUrl({
+            href: loc.url.href,
+            code: shareCode.value,
+            linkSecret: linkSecret.value,
+            fingerprint: fingerprint.value,
+            signingEnabled: signingEnabled.value,
+            format: fingerprintFormat.value,
+        });
         try {
             await navigator.clipboard.writeText(url);
             notifySuccess('Link copied to clipboard');
@@ -596,6 +685,7 @@ export default component$(() => {
     const sendDisabled =
         isEncrypting.value ||
         peerStatus.value === 'waiting' ||
+        (participantCount.value >= CROWDED_ROOM_PARTICIPANTS && participantCount.value > crowdAcknowledgedAt.value) ||
         (signingEnabled.value && !fingerprint.value) ||
         (shareMode.value === 'text' && !messageText.value.trim()) ||
         (shareMode.value === 'file' && (!fileSelected || !channelOpen));
@@ -609,18 +699,17 @@ export default component$(() => {
     // Build the share URL based on the picked format. `compact` (URL form) is
     // the only mode that puts the fingerprint *in* the link — the others ship
     // only an `fp-mode` hint so the receiver knows to ask for the OOB code.
-    const shareUrl = (() => {
-        const base = loc.url.href.replace('/share/', '/receive/');
-        const params: string[] = [`code=${encodeURIComponent(shareCode.value)}`];
-        if (signingEnabled.value && fingerprint.value) {
-            if (fingerprintFormat.value === 'compact') {
-                params.push(`fp=${encodeURIComponent(fingerprint.value)}`);
-            } else {
-                params.push(`fp-mode=${fingerprintFormat.value}`);
-            }
-        }
-        return `${base}?${params.join('&')}`;
-    })();
+    const shareUrl = buildShareUrl({
+        href: loc.url.href,
+        code: shareCode.value,
+        linkSecret: linkSecret.value,
+        fingerprint: fingerprint.value,
+        signingEnabled: signingEnabled.value,
+        format: fingerprintFormat.value,
+    });
+    const codeRemainingMs = Math.max(0, codeIssuedAt.value + ROOM_CODE_TTL_MS - clockMs.value);
+    const showCrowdWarning =
+        participantCount.value >= CROWDED_ROOM_PARTICIPANTS && participantCount.value > crowdAcknowledgedAt.value;
 
     const isActive = transferTimer.startedAt > 0;
     const elapsed = Math.max(0, transferTimer.nowMs - transferTimer.startedAt);
@@ -669,6 +758,22 @@ export default component$(() => {
                 </div>
             </section>
 
+            {showCrowdWarning && (
+                <section class="surface stack callout callout--warn" role="alert">
+                    <strong>{participantCount.value} people are in this room.</strong>
+                    <span>
+                        You and one receiver should be the only participants. Anyone else who opened your share link can also ask for
+                        the secret, and only one receiver's keys are used per transfer. If you don't recognise everyone, stop and
+                        share a fresh link instead.
+                    </span>
+                    <div class="row gap">
+                        <Button type="button" variant="secondary" onClick$={$(() => (crowdAcknowledgedAt.value = participantCount.value))}>
+                            I understand, continue
+                        </Button>
+                    </div>
+                </section>
+            )}
+
             <section class="surface stack">
                 <label for="share-link" class="label">
                     Share link
@@ -690,6 +795,12 @@ export default component$(() => {
                           : fingerprintFormat.value === 'numeric'
                             ? 'The link no longer contains the fingerprint. Read the numeric code below to the recipient over a separate channel (in person, phone call, video meeting).'
                             : 'The link no longer contains the fingerprint. Tell the recipient the alphanumeric code below over a separate channel (in person, phone, video meeting).'}
+                </p>
+                <p class="hint">
+                    Whoever opens this link can receive the secret, so send it only to the intended person.{' '}
+                    {codeRemainingMs > 0
+                        ? `It stops admitting new receivers in ${formatDurationMs(codeRemainingMs)}; a fresh link is generated after that.`
+                        : 'Generating a fresh link…'}
                 </p>
                 {showQr.value && (
                     <ShareQr

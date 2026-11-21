@@ -30,11 +30,11 @@ function fromBase64(value: string): Uint8Array {
     return bytes;
 }
 
-function toBase64Url(bytes: Uint8Array): string {
+export function toBase64Url(bytes: Uint8Array): string {
     return toBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-function fromBase64Url(value: string): Uint8Array {
+export function fromBase64Url(value: string): Uint8Array {
     const b64 = value.replace(/-/g, '+').replace(/_/g, '/');
     const padLen = (4 - (b64.length % 4)) % 4;
     return fromBase64(b64 + '='.repeat(padLen));
@@ -262,8 +262,22 @@ export function saveSigningKeys(roomId: string, keys: SignerKeys): void {
 type SignedWireEnvelope = { signed: true; publicKey: Uint8Array; signedMessage: Uint8Array };
 type UnsignedWireEnvelope = { signed: false; inner: string };
 
-export async function packForWire(payload: WirePayload, signer: SignerKeys | null): Promise<string> {
-    const inner = serializePayload(payload);
+// What a transfer is bound to. Signed together with the payload so a valid
+// signature cannot be replayed into another room or onto another receiver.
+export type WireContext = { roomId: string; keysDigest: string };
+type ContextualInner = { v: 1; roomId: string; keysDigest: string; payload: string };
+
+function wrapInner(payload: WirePayload, context: WireContext): string {
+    return JSON.stringify({
+        v: 1,
+        roomId: context.roomId,
+        keysDigest: context.keysDigest,
+        payload: serializePayload(payload),
+    } satisfies ContextualInner);
+}
+
+export async function packForWire(payload: WirePayload, signer: SignerKeys | null, context: WireContext): Promise<string> {
+    const inner = wrapInner(payload, context);
     if (!signer) {
         return JSON.stringify({ signed: false, inner } satisfies UnsignedWireEnvelope);
     }
@@ -279,14 +293,39 @@ export async function packForWire(payload: WirePayload, signer: SignerKeys | nul
 
 export type UnpackedWire =
     | { ok: true; payload: WirePayload; verified: boolean }
-    | { ok: false; reason: 'downgrade' | 'fingerprint-mismatch' | 'signature-invalid' | 'malformed' };
+    | {
+          ok: false;
+          reason: 'downgrade' | 'fingerprint-mismatch' | 'signature-invalid' | 'malformed' | 'wrong-room' | 'wrong-recipient';
+      };
+
+function unwrapInner(inner: string, expected: WireContext): UnpackedWire | { ok: true; payload: WirePayload } {
+    let parsed: Partial<ContextualInner>;
+    try {
+        parsed = JSON.parse(inner);
+    } catch {
+        return { ok: false, reason: 'malformed' };
+    }
+    if (!parsed || parsed.v !== 1 || typeof parsed.payload !== 'string') return { ok: false, reason: 'malformed' };
+    if (parsed.roomId !== expected.roomId) return { ok: false, reason: 'wrong-room' };
+    if (parsed.keysDigest !== expected.keysDigest) return { ok: false, reason: 'wrong-recipient' };
+    try {
+        return { ok: true, payload: deserializePayload(parsed.payload) };
+    } catch {
+        return { ok: false, reason: 'malformed' };
+    }
+}
 
 // Reverses `packForWire`. If `expectedFingerprint` is provided, the wire data
 // MUST be signed and the public key's fingerprint MUST start with those bytes
 // — that's what defeats an active MITM. The expected bytes can be the full
 // 16-byte prefix (URL form) or a shorter prefix (numeric / alpha forms read
-// out-of-band by the user).
-export async function unpackFromWire(serialized: string, expectedFingerprint: Uint8Array | null): Promise<UnpackedWire> {
+// out-of-band by the user). `expected` is the room id and digest of the public
+// keys this receiver handed out; a payload bound to anything else is rejected.
+export async function unpackFromWire(
+    serialized: string,
+    expectedFingerprint: Uint8Array | null,
+    expected: WireContext,
+): Promise<UnpackedWire> {
     let outer: any;
     try {
         outer = JSON.parse(serialized, (_key, value) => {
@@ -304,11 +343,8 @@ export async function unpackFromWire(serialized: string, expectedFingerprint: Ui
     if (!outer.signed) {
         if (expectedFingerprint && expectedFingerprint.length > 0) return { ok: false, reason: 'downgrade' };
         if (typeof outer.inner !== 'string') return { ok: false, reason: 'malformed' };
-        try {
-            return { ok: true, payload: deserializePayload(outer.inner), verified: false };
-        } catch {
-            return { ok: false, reason: 'malformed' };
-        }
+        const unwrapped = unwrapInner(outer.inner, expected);
+        return unwrapped.ok ? { ok: true, payload: unwrapped.payload, verified: false } : unwrapped;
     }
 
     const publicKey = outer.publicKey as Uint8Array | undefined;
@@ -331,12 +367,8 @@ export async function unpackFromWire(serialized: string, expectedFingerprint: Ui
     }
     if (!opened) return { ok: false, reason: 'signature-invalid' };
 
-    const inner = new TextDecoder().decode(opened);
-    try {
-        return { ok: true, payload: deserializePayload(inner), verified: true };
-    } catch {
-        return { ok: false, reason: 'malformed' };
-    }
+    const unwrapped = unwrapInner(new TextDecoder().decode(opened), expected);
+    return unwrapped.ok ? { ok: true, payload: unwrapped.payload, verified: true } : unwrapped;
 }
 
 // =====================================================================

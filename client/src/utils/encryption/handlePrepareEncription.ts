@@ -3,7 +3,14 @@ import { Socket } from 'socket.io-client';
 import { EncryptionDuration, encryptionDurationMappings } from '~/enums/encryptionDuration';
 import { EncryptionTypes } from '~/enums/encryptionTypes';
 import { SocketEventTypes } from '~/enums/SocketEventTypes';
-import { ArrayValues, Equals } from '~/models/UtilityTypes';
+import { ArrayValues } from '~/models/UtilityTypes';
+import {
+    keyBundlesDigest,
+    normalizeBundles,
+    type PublicKeyBundle,
+    randomToken,
+    verifyKeyBundles,
+} from './receiverAuth';
 
 export type EncryptionTypesThatRequireInputs = ArrayValues<typeof encryptionsThatRequireInput>;
 
@@ -37,69 +44,69 @@ function computeKemFetchList(duration: EncryptionDuration): EncryptionTypesThatR
     return out;
 }
 
-export const handlePrepareEncryption = $(async function (signal: AbortSignal, encryptionDuration: EncryptionDuration, socket: Socket, roomId: string) {
-    const typesToBeFetched = computeKemFetchList(encryptionDuration) as TypesToBeFetched<typeof encryptionDuration>;
+// `from` is the receiver socket that answered, as reported by the server.
+export type AuthenticatedKeyBundles = { bundles: PublicKeyBundle[]; keysDigest: string; from: string };
+
+export const handlePrepareEncryption = $(async function (
+    signal: AbortSignal,
+    encryptionDuration: EncryptionDuration,
+    socket: Socket,
+    roomId: string,
+    linkSecret: string,
+    onRejectedResponse?: () => void,
+): Promise<AuthenticatedKeyBundles> {
+    const typesToBeFetched = computeKemFetchList(encryptionDuration);
+    const nonce = randomToken(16);
 
     const startedAt = performance.now();
     console.log(`[prepare] requesting ${typesToBeFetched.length} public keys from receiver…`);
-    const response = await handleRequestPublicKey(typesToBeFetched);
-    console.log(`[prepare] receiver responded with public keys in ${Math.round(performance.now() - startedAt)} ms`);
-    return response;
-    async function handleRequestPublicKey<T extends EncryptionTypesThatRequireInputs, Arr extends readonly T[]>(
-        encryptionTypes: Arr,
-    ): Promise<GetOutputForTuple<Arr>> {
-        // Subscribe before emitting: the receiver may respond before this promise body runs again,
-        // and the backend doesn't ack RequestPublicRequestKey, so emitWithAck would hang forever.
-        return await new Promise((res, rej) => {
-            const cleanup = () => {
-                signal.removeEventListener('abort', onAbort);
-                socket.off(SocketEventTypes.SendPublicRequestKey, onResponse);
-            };
-            const onResponse = (data: any) => {
-                cleanup();
-                res(data);
-            };
-            const onAbort = () => {
-                cleanup();
-                rej(new Error(`Timed out waiting for receiver public keys (after ${Math.round(performance.now() - startedAt)} ms)`));
-            };
-            if (signal.aborted) {
-                onAbort();
+    // Subscribe before emitting: the receiver may respond before this promise body runs again,
+    // and the backend doesn't ack RequestPublicRequestKey, so emitWithAck would hang forever.
+    const { bundles, from } = await new Promise<{ bundles: PublicKeyBundle[]; from: string }>((res, rej) => {
+        let settled = false;
+        const cleanup = () => {
+            settled = true;
+            signal.removeEventListener('abort', onAbort);
+            socket.off(SocketEventTypes.SendPublicRequestKey, onResponse);
+        };
+        // Keep listening until a response authenticates: anything that fails
+        // the MAC (forged by the server or by someone who only knows the room
+        // id) is dropped instead of being used as an encryption key.
+        const onResponse = async (data: { keys?: unknown; mac?: unknown; from?: unknown } | null) => {
+            const candidate = normalizeBundles(data?.keys);
+            const matchesRequest =
+                candidate !== null &&
+                candidate.length === typesToBeFetched.length &&
+                candidate.every((b, i) => b.type === typesToBeFetched[i]);
+            const authentic =
+                matchesRequest &&
+                typeof data?.mac === 'string' &&
+                (await verifyKeyBundles(linkSecret, roomId, nonce, candidate, data.mac));
+            if (settled) return;
+            if (!authentic) {
+                console.warn('[prepare] ignored a public-key response that failed authentication');
+                onRejectedResponse?.();
                 return;
             }
-            signal.addEventListener('abort', onAbort, { once: true });
-            socket.once(SocketEventTypes.SendPublicRequestKey, onResponse);
+            cleanup();
+            res({ bundles: candidate, from: typeof data?.from === 'string' ? data.from : '' });
+        };
+        const onAbort = () => {
+            cleanup();
+            rej(new Error(`Timed out waiting for receiver public keys (after ${Math.round(performance.now() - startedAt)} ms)`));
+        };
+        if (signal.aborted) {
+            onAbort();
+            return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+        socket.on(SocketEventTypes.SendPublicRequestKey, onResponse);
 
-            socket.emit(SocketEventTypes.RequestPublicRequestKey, { encryptionTypes, roomId });
-        });
-    }
+        socket.emit(SocketEventTypes.RequestPublicRequestKey, { encryptionTypes: typesToBeFetched, roomId, nonce });
+    });
+    console.log(`[prepare] receiver responded with authenticated public keys in ${Math.round(performance.now() - startedAt)} ms`);
+    return { bundles, keysDigest: await keyBundlesDigest(bundles), from };
 });
-
-type TypesToBeFetched<Duration extends EncryptionDuration> = Duration extends EncryptionDuration.Fast
-    ? WhereRequiresInput<EncryptionDuration.Fast>
-    : Duration extends EncryptionDuration.Medium
-    ? [...WhereRequiresInput<EncryptionDuration.Fast>, ...WhereRequiresInput<EncryptionDuration.Medium>]
-    : Duration extends EncryptionDuration.High
-    ? [
-        ...WhereRequiresInput<EncryptionDuration.Fast>,
-        ...WhereRequiresInput<EncryptionDuration.Medium>,
-        ...WhereRequiresInput<EncryptionDuration.High>,
-    ]
-    : [
-        ...WhereRequiresInput<EncryptionDuration.Fast>,
-        ...WhereRequiresInput<EncryptionDuration.Medium>,
-        ...WhereRequiresInput<EncryptionDuration.High>,
-        ...WhereRequiresInput<EncryptionDuration.UltraHigh>,
-    ];
-
-type WhereRequiresInput<
-    Duration extends EncryptionDuration,
-    It extends number[] = [],
-> = It['length'] extends (typeof encryptionDurationMappings)[Duration]['length']
-    ? []
-    : (typeof encryptionDurationMappings)[Duration][It['length']] extends EncryptionTypesThatRequireInputs
-    ? [(typeof encryptionDurationMappings)[Duration][It['length']], ...WhereRequiresInput<Duration, [...It, It['length']]>]
-    : WhereRequiresInput<Duration, [...It, It['length']]>;
 
 export type CascadingTypesForDuration<Duration extends EncryptionDuration> = Duration extends EncryptionDuration.Fast
     ? EncryptionTypesForDuration<EncryptionDuration.Fast>
@@ -141,23 +148,4 @@ export function getCascadingEncryptionTypesForDuration<D extends EncryptionDurat
     }
     return result as CascadingTypesForDuration<D>
 }
-type GetOutputForTuple<
-    Tuple extends readonly EncryptionTypesThatRequireInputs[],
-    Iterator extends number[] = [],
-> = Iterator['length'] extends Tuple['length']
-    ? [{ type: Tuple[Iterator['length']]; keys: OutputMapping[Tuple[Iterator['length']]] }]
-    : [
-        { type: Tuple[Iterator['length']]; keys: OutputMapping[Tuple[Iterator['length']]] },
-        ...GetOutputForTuple<Tuple, [...Iterator, Iterator['length']]>,
-    ];
-
 export type KeygenResultObject = Record<'publicKey' | 'privateKey', Uint8Array>;
-type KeygenResultArray = [Uint8Array, Uint8Array];
-type OutputMapping = {
-    [EncryptionTypes.crystalsKyber]: KeygenResultObject; // KeygenResultArray;
-    [EncryptionTypes.hpkeJs]: CryptoKey;
-    [EncryptionTypes.ntru]: KeygenResultObject;
-    [EncryptionTypes.mceliece]: KeygenResultObject;
-    [EncryptionTypes.hqc]: KeygenResultObject;
-    [EncryptionTypes.frodokem]: KeygenResultObject;
-};
