@@ -15,7 +15,7 @@
 
 -Short authentication string (SAS). Derive a short code from the authenticated receiver key bundle, show it on both screens and let the users compare it before Send — closes the "anyone holding the full link can act as the receiver" gap (see docs/security-model.md#known-gaps).
 
--Pre-send algorithm self-test (described in the README design, not implemented).
+-Pre-send algorithm self-test: round-trip each selected algorithm before a real transfer and drop failing ones (planned, not implemented).
 
 -Remove or replace the signature-scheme "layers" in the cascade (they sign with throwaway keys and add no security).
 

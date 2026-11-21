@@ -103,7 +103,7 @@ These were established by a security audit; each has a test or was verified end-
 
 ## Known gaps / backlog
 
-Tracked in `TODOS.md`; the security-relevant ones are in [docs/security-model.md#known-gaps](docs/security-model.md#known-gaps). Highlights: anyone holding the full link can still act as the receiver (a short authentication string between the two screens is the planned fix); the README's pre-send algorithm **self-test is not implemented**; signature algorithms in the cascade (SPHINCS+, Falcon, MAYO, …) sign with throwaway keys and add no confidentiality or authenticity; `style-src` still allows `'unsafe-inline'`; WebRTC reveals peers' IPs (no relay-only mode).
+Tracked in `TODOS.md`; the security-relevant ones are in [docs/security-model.md#known-gaps](docs/security-model.md#known-gaps). Highlights: anyone holding the full link can still act as the receiver (a short authentication string between the two screens is the planned fix); the pre-send algorithm **self-test is planned, not implemented**; signature algorithms in the cascade (SPHINCS+, Falcon, MAYO, …) sign with throwaway keys and add no confidentiality or authenticity; `style-src` still allows `'unsafe-inline'`; WebRTC reveals peers' IPs (no relay-only mode).
 
 ## Documentation map
 

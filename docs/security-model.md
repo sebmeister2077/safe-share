@@ -68,7 +68,7 @@ Ordered by impact. None has a fix in progress; track in `TODOS.md`.
 2. **WebRTC exposes IP addresses** to the other peer and the public STUN server (Google). A "relay only" option was considered and deferred by the owner.
 3. **`style-src 'unsafe-inline'`** remains (Qwik injects scoped styles inline). Lower risk than scripts but allows CSS-based exfiltration tricks if markup injection existed.
 4. **Signature algorithms inside the cascade** (SPHINCS+, superSPHINCS, Falcon, superDilithium, Dilithium-as-layer, MAYO) sign each layer with a throwaway keypair embedded in the layer descriptor. They add neither confidentiality nor sender authenticity — authenticity comes solely from the outer Dilithium envelope signature. Confidentiality comes from the KEM/HPKE layers.
-5. **No pre-send algorithm self-test**, despite being described in the original README design; a misbehaving PQC library would surface as a decrypt failure, not be auto-disabled.
+5. **No pre-send algorithm self-test** (planned); a misbehaving PQC library would surface as a decrypt failure, not be auto-disabled.
 6. **Client hosting is unconfirmed** (Vercel vs Cloudflare Pages — see [AGENTS.md#deployment](../AGENTS.md#deployment)); host-level header files may not apply. SSR security headers come from the app, so this only affects static assets.
 7. **Not independently audited.**
 

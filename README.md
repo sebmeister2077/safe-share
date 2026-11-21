@@ -31,7 +31,7 @@ The goal is resistance against *"harvest now, decrypt later"* attacks: an advers
 | --- | --- |
 | **Harvest-now-decrypt-later** | Encrypt with post-quantum algorithms so recorded traffic stays secret against future quantum attacks. |
 | **A single PQC algorithm/implementation is broken** | Cascade *multiple, independent* algorithms (and avoid relying on a single library maintainer). Breaking the data requires breaking **every** layer. |
-| **A PQC library misbehaves** | *Planned:* a self-test round-trip before sending that disables failing algorithms. Today a misbehaving library surfaces as a decrypt failure. |
+| **A PQC library misbehaves** | Not mitigated yet: a misbehaving library surfaces as a decrypt failure. A pre-send self-test that drops failing algorithms is on the [roadmap](#roadmap). |
 | **The server is compromised or malicious** | The server only brokers the connection (signaling + optional relay) and never holds private keys or plaintext. It also cannot substitute keys or forge transfers: the receiver's public keys are MAC-authenticated with a secret in the link's `#fragment`, and every transfer is Dilithium-signed and pinned to the sender's fingerprint. See [docs/security-model.md](docs/security-model.md). |
 | **Eavesdropper on the wire** | Payload is encrypted client-side before it leaves the browser (end-to-end). |
 
@@ -72,7 +72,6 @@ A key distinction the design enforces: **confidentiality** (KEM + symmetric ciph
 - **Confidentiality — layered KEMs + AEAD + HKDF combiner.** Each selected Key Encapsulation Mechanism (Kyber/ML-KEM, NTRU, McEliece, HQC, FrodoKEM) produces a shared secret with the receiver. Rather than keying each `AES-GCM` layer from its own secret in isolation, all KEM shared secrets are fed into an HKDF-based **KEM combiner** that derives a distinct per-layer key bound to *every* shared secret plus a transcript over the full algorithm list and every KEM ciphertext. An attacker must break **all** KEMs before they can peel even a single layer, and tampering with the algorithm list or any KEM ciphertext changes the derived keys (downgrade resistance). HPKE (RFC 9180) stays self-contained — it already derives its key via HKDF internally.
 - **Authenticity — one signature.** Every transfer is signed with the sender's per-room CRYSTALS-Dilithium key, bound to the room and the receiver's keys, and verified against the fingerprint in the link (or a code read out of band). Signing is mandatory. *Cascading multiple signatures adds no confidentiality* — only one is needed for authenticity.
 - **User-selectable strength.** The user picks an "encryption duration" tier (Fast → Ultra High). Higher tiers add slower but independent algorithms.
-- **Self-test safety net (planned, not implemented).** Exercise each selected algorithm with a round-trip before a real transfer and drop failing ones.
 
 > Note: the cascade still contains signature schemes (SPHINCS+, superSPHINCS, Falcon, superDilithium, MAYO) as "layers". They sign with throwaway keys and provide neither confidentiality nor sender authenticity; confidentiality comes from the KEM/HPKE layers and authenticity from the outer Dilithium signature. See [docs/security-model.md#known-gaps](docs/security-model.md#known-gaps).
 
@@ -85,14 +84,17 @@ A key distinction the design enforces: **confidentiality** (KEM + symmetric ciph
 | **CRYSTALS-Kyber** (Kyber1024) | Lattice | KEM (confidentiality) | NIST **ML-KEM** (FIPS 203) | keygen ~20ms, enc/dec fast |
 | **HPKE** (P-256 + HKDF + AES-GCM) | Hybrid | KEM + AEAD | RFC 9180 | very fast |
 | **NTRU** | Lattice | KEM (confidentiality) | NIST round finalist | keygen ~200ms, enc/dec ~20ms |
+| **FrodoKEM** (FrodoKEM-976-AES) | Lattice (plain LWE) | KEM (confidentiality) | ISO standardization | keygen + encap ~25ms |
+| **HQC** (HQC-256) | Code-based | KEM (confidentiality) | NIST selected backup KEM (2025) | keygen ~50ms, encap ~90ms |
 | **Classic McEliece** | Code-based | KEM (confidentiality) | NIST candidate | keygen 4–19s (very slow), enc/dec ~200ms |
 | **CRYSTALS-Dilithium** | Lattice | Signature (authenticity) | NIST **ML-DSA** (FIPS 204) | keygen ~3s, sign/verify ~6ms |
 | **superDilithium** | Lattice (hybrid) | Signature | — | keygen ~100ms, sign/verify 2–10ms |
 | **Falcon** | Lattice | Signature | NIST selected (FN-DSA) | keygen/sign/verify ~100ms |
+| **MAYO** (MAYO-5) | Multivariate | Signature | NIST additional-signatures round | keygen ~14ms, sign ~19ms |
 | **SPHINCS+** | Hash-based | Signature | NIST **SLH-DSA** (FIPS 205) | keygen ~2-3s, sign/verify ~30s (very slow) |
 | **superSPHINCS** | Hash-based (hybrid) | Signature | — | keygen ~3s, sign/verify ~30s (very slow) |
 
-> The slow / single-maintainer schemes (SPHINCS+, superSPHINCS) are intended to sit behind an opt-in "Ultra High" tier. The roadmap consolidates toward the standardized **ML-KEM / ML-DSA** primitives while preserving the multi-layer goal.
+> Tiers are cumulative: **Fast** = Kyber, NTRU, FrodoKEM, HPKE, Falcon, MAYO, superDilithium; **Medium** adds Dilithium and HQC; **High** adds Classic McEliece; **Ultra High** adds SPHINCS+ and superSPHINCS. The slow / single-maintainer SPHINCS+ schemes run only on the opt-in Ultra High tier. The roadmap consolidates toward the standardized **ML-KEM / ML-DSA** primitives while preserving the multi-layer goal.
 
 ---
 
