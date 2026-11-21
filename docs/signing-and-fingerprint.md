@@ -37,17 +37,18 @@ The QR is a **trusted out-of-band channel only when the receiver's camera reads 
 
 ## Wire envelope
 
-`packForWire(payload, signer)` returns one of:
+`packForWire(payload, signer, context)` always returns a signed envelope:
 
 ```ts
-{ signed: true,  publicKey: Uint8Array, signedMessage: Uint8Array }   // Dilithium-signed
-{ signed: false, inner: string }                                       // unsigned (when signing toggle is off)
+{ signed: true, publicKey: Uint8Array, signedMessage: Uint8Array }   // Dilithium-signed
 ```
 
-`unpackFromWire(serialized, expectedFingerprint)` does the symmetric thing:
+Signing is mandatory. There is no unsigned mode: the signalling server relays the receiver's public keys, so without a signature it could encrypt and inject a transfer of its own. For the same reason a receive link must carry a trust anchor (`fp=` or `fp-mode=`); links without one are refused.
+
+`unpackFromWire(serialized, expectedFingerprint, context)` does the symmetric thing:
 
 1. Parse outer JSON.
-2. If `expectedFingerprint` is set, the wire **must** be `signed: true`. Returns `{ ok: false, reason: 'downgrade' }` otherwise.
+2. The wire **must** be `signed: true`. Returns `{ ok: false, reason: 'downgrade' }` otherwise.
 3. Compare `SHA-256(publicKey)[0..expectedFingerprint.length] === expectedFingerprint` (leading-byte match — the comparison is over whatever the OOB code carried).
 4. `dilithium.open(signedMessage, publicKey)` recovers the inner JSON. Failure returns `'signature-invalid'`.
 
@@ -64,7 +65,7 @@ A per-chunk signature would be ~3 KB extra per 64 KB chunk (≈5 % overhead) for
 
 | Receiver `unpacked.reason` | Meaning |
 | --- | --- |
-| `downgrade` | The receiver pinned a fingerprint but the sender disabled signing. Treat as MITM. |
+| `downgrade` | The payload was not signed. Senders always sign, so treat as forgery/MITM. |
 | `fingerprint-mismatch` | The sender's signing key is not the one the URL/OOB code points at. Likely cause: sender refreshed and a new key was minted before the URL was re-shared. Worst case: active MITM. The receiver re-shows the OOB code prompt so the user can retry. |
 | `signature-invalid` | The signed message did not verify under the bundled public key. Definitely tampered with. |
 | `malformed` | JSON parse failure. Usually a corrupt relay frame. |

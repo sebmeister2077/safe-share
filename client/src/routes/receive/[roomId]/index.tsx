@@ -61,7 +61,7 @@ export default component$(() => {
     const keysDigest = useSignal<string>('');
     const linkProblem = useSignal<string>('');
     const receivedText = useSignal<string>('');
-    const verificationStatus = useSignal<'verified' | 'unsigned' | ''>('');
+    const verificationStatus = useSignal<'verified' | ''>('');
     const status = useSignal<ReceiveStatus>('connecting');
     // OOB verification mode driven by the URL. `'compact'` means the link
     // already carries the fingerprint; the other two mean the receiver has to
@@ -96,15 +96,13 @@ export default component$(() => {
         meta: NoSerialize<FileMeta> | null;
         chunks: NoSerialize<Uint8Array[]> | null;
         received: number;
-        verified: boolean;
-    }>({ meta: null, chunks: null, received: 0, verified: false });
+    }>({ meta: null, chunks: null, received: 0 });
     const receivedFileStore = useStore<{
         url: string;
         name: string;
         mime: string;
         plaintextBytes: number;
-        verified: boolean;
-    }>({ url: '', name: '', mime: '', plaintextBytes: 0, verified: false });
+    }>({ url: '', name: '', mime: '', plaintextBytes: 0 });
     const { roomId } = loc.params;
 
     useVisibleTask$(({ track, cleanup }) => {
@@ -129,8 +127,8 @@ export default component$(() => {
             linkProblem.value = message;
             status.value = 'link-invalid';
         };
-        // Fail closed: a damaged trust anchor must not silently downgrade to
-        // accepting unsigned or unauthenticated transfers.
+        // Fail closed: every transfer is signed, so a link without a usable
+        // trust anchor (fp or an fp-mode for an out-of-band code) is unusable.
         if (fp) {
             const bytes = parseFingerprint(fp, 'compact');
             if (!bytes) {
@@ -143,6 +141,9 @@ export default component$(() => {
             fingerprintMode.value = fpMode;
         } else if (fpMode !== null) {
             failLink('This link has an unknown verification mode. Ask the sender to copy the link again.');
+            return;
+        } else {
+            failLink("This link doesn't identify the sender, so their transfers can't be verified. Ask the sender to copy the link again.");
             return;
         }
         if (!joinCode || !linkSecret) {
@@ -237,7 +238,6 @@ export default component$(() => {
             fileTransferStore.meta = null;
             fileTransferStore.chunks = null;
             fileTransferStore.received = 0;
-            fileTransferStore.verified = false;
             pendingPayload.value = '';
             status.value = 'aborted';
         });
@@ -253,7 +253,8 @@ export default component$(() => {
             // OOB-code mode: if the receiver hasn't typed in the verification
             // code yet, stash the payload and surface a prompt instead of
             // rejecting outright.
-            if (fingerprintMode.value !== 'compact' && !expectedFingerprintStore.bytes) {
+            const pinned = expectedFingerprintStore.bytes;
+            if (!pinned) {
                 pendingPayload.value = serialized;
                 status.value = 'awaiting-code';
                 return;
@@ -265,7 +266,7 @@ export default component$(() => {
                 status.value = senderPresent.value ? 'waiting-for-send' : 'sender-missing';
                 return;
             }
-            const unpacked = await unpackFromWire(serialized, expectedFingerprintStore.bytes ?? null, expectedContext());
+            const unpacked = await unpackFromWire(serialized, pinned, expectedContext());
             if (!unpacked.ok) {
                 status.value = 'rejected';
                 transferTimer.startedAt = 0;
@@ -333,12 +334,12 @@ export default component$(() => {
             }
             receivedText.value = new TextDecoder().decode(decrypted);
             dropReceiverKeys();
-            verificationStatus.value = unpacked.verified ? 'verified' : 'unsigned';
+            verificationStatus.value = 'verified';
             status.value = 'received';
             transferTimer.startedAt = 0;
             transferTimer.estimatedMs = 0;
             transferTimer.tier = 0;
-            notifySuccess(unpacked.verified ? 'Received a verified secret' : 'Received a secret (unsigned)');
+            notifySuccess('Received a verified secret');
         };
 
         // Decrypt the assembled file ciphertext using the same private keys
@@ -422,19 +423,14 @@ export default component$(() => {
             receivedFileStore.name = meta.name;
             receivedFileStore.mime = meta.mime;
             receivedFileStore.plaintextBytes = meta.plaintextBytes;
-            receivedFileStore.verified = fileTransferStore.verified;
-            verificationStatus.value = fileTransferStore.verified ? 'verified' : 'unsigned';
+            verificationStatus.value = 'verified';
             status.value = 'received';
             transferTimer.startedAt = 0;
             transferTimer.estimatedMs = 0;
             transferTimer.tier = 0;
             fileTransferStore.meta = null;
             fileTransferStore.received = 0;
-            notifySuccess(
-                fileTransferStore.verified
-                    ? `Received a verified file (${formatBytes(meta.plaintextBytes)})`
-                    : `Received a file (${formatBytes(meta.plaintextBytes)}, unsigned)`,
-            );
+            notifySuccess(`Received a verified file (${formatBytes(meta.plaintextBytes)})`);
         };
 
         const handleEnvelope = async (raw: string) => {
@@ -450,7 +446,15 @@ export default component$(() => {
                 return;
             }
             if (envelope.kind === 'file-meta') {
-                const unpacked = await unpackFromWire(envelope.wire, expectedFingerprintStore.bytes ?? null, expectedContext());
+                const pinned = expectedFingerprintStore.bytes;
+                if (!pinned) {
+                    // A file can't be stashed like text, so it is refused until
+                    // the receiver has entered the sender's verification code.
+                    notifyError('Enter the verification code first, then ask the sender to send the file again');
+                    status.value = 'awaiting-code';
+                    return;
+                }
+                const unpacked = await unpackFromWire(envelope.wire, pinned, expectedContext());
                 if (!unpacked.ok) {
                     notifyError(`File rejected: ${unpacked.reason}`);
                     status.value = 'rejected';
@@ -465,12 +469,13 @@ export default component$(() => {
                 fileTransferStore.meta = noSerialize(meta);
                 fileTransferStore.chunks = noSerialize(new Array<Uint8Array>(meta.totalChunks));
                 fileTransferStore.received = 0;
-                fileTransferStore.verified = unpacked.verified;
                 status.value = 'receiving-file';
                 return;
             }
             if (envelope.kind === 'file-end') {
-                const unpacked = await unpackFromWire(envelope.wire, expectedFingerprintStore.bytes ?? null, expectedContext());
+                const pinned = expectedFingerprintStore.bytes;
+                if (!pinned || !fileTransferStore.meta) return;
+                const unpacked = await unpackFromWire(envelope.wire, pinned, expectedContext());
                 if (!unpacked.ok) {
                     notifyError(`File-end rejected: ${unpacked.reason}`);
                     status.value = 'rejected';
@@ -604,7 +609,6 @@ export default component$(() => {
             receivedFileStore.name = '';
             receivedFileStore.mime = '';
             receivedFileStore.plaintextBytes = 0;
-            receivedFileStore.verified = false;
         }
         status.value = senderPresent.value ? 'waiting-for-send' : 'sender-missing';
     });
@@ -752,18 +756,10 @@ export default component$(() => {
                         </div>
                     )}
                 </section>
-            ) : status.value === 'link-invalid' ? null : (
-                <p class="callout callout--warn">
-                    No signing fingerprint in the URL — transfers will be accepted as unsigned. Ask the sender to enable signing for
-                    active-MITM protection.
-                </p>
-            )}
+            ) : null}
 
             {verificationStatus.value === 'verified' && (
                 <p class="callout callout--ok">✓ Signature verified — sender matches the room URL fingerprint.</p>
-            )}
-            {verificationStatus.value === 'unsigned' && (
-                <p class="callout callout--warn">⚠ Unsigned transfer — confidential, but sender identity not verified.</p>
             )}
 
             {transferTimer.startedAt > 0 &&

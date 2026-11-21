@@ -37,7 +37,6 @@ import {
     receiverKeygenCostMs,
 } from '~/enums/encryptionDuration';
 import TextAreaInput from '~/components/inputs/TextAreaInput';
-import ToggleInput from '~/components/inputs/ToggleInput';
 import {
     handlePrepareEncryption,
     getCascadingEncryptionTypesForDuration,
@@ -85,17 +84,14 @@ function buildShareUrl(opts: {
     code: string;
     linkSecret: string;
     fingerprint: string;
-    signingEnabled: boolean;
     format: FingerprintFormat;
 }): string {
     const base = opts.href.split('#')[0].split('?')[0].replace('/share/', '/receive/');
     const params: string[] = [`code=${encodeURIComponent(opts.code)}`];
-    if (opts.signingEnabled && opts.fingerprint) {
-        if (opts.format === 'compact') {
-            params.push(`fp=${encodeURIComponent(opts.fingerprint)}`);
-        } else {
-            params.push(`fp-mode=${opts.format}`);
-        }
+    if (opts.format === 'compact') {
+        params.push(`fp=${encodeURIComponent(opts.fingerprint)}`);
+    } else {
+        params.push(`fp-mode=${opts.format}`);
     }
     // The fragment is never sent to any server; it authenticates the receiver's keys.
     return `${base}?${params.join('&')}#${SHARE_LINK_SECRET_PARAM}=${opts.linkSecret}`;
@@ -130,7 +126,6 @@ export default component$(() => {
     // `numeric`/`alpha` keep the link clean and ship the human-readable code
     // to the receiver out of band.
     const fingerprintFormat = useSignal<FingerprintFormat>('compact');
-    const signingEnabled = useSignal<boolean>(true);
     // Toggle for the in-person QR handoff card. Off by default so the QR
     // canvas only mounts (and lazy-loads the encoder) when the user asks
     // for it.
@@ -376,7 +371,7 @@ export default component$(() => {
         const orderedEncryptionTypes = getCascadingEncryptionTypesForDuration(encryptionDuration);
         const prepCost = receiverKeygenCostMs[encryptionDuration];
         const stepCosts = orderedEncryptionTypes.map((t) => algorithmSenderCostMs[t]);
-        const signingCost = signingEnabled.value ? 60 : 0;
+        const signingCost = 60;
         const sendingCost = 50;
         const totalCost = prepCost + stepCosts.reduce((a, b) => a + b, 0) + signingCost + sendingCost;
         const toPct = (acc: number) => Math.min(99, (acc / totalCost) * 99);
@@ -533,9 +528,9 @@ export default component$(() => {
             }
 
             progress.phase = 'Signing payload';
-            progress.detail = signingEnabled.value ? 'Dilithium signature' : 'Skipped (signing disabled)';
-            const signer = signingEnabled.value ? (signerStore.keys ?? null) : null;
-            if (signingEnabled.value && !signer) {
+            progress.detail = 'Dilithium signature';
+            const signer = signerStore.keys;
+            if (!signer) {
                 notifyError('Signing keypair is not ready yet');
                 return;
             }
@@ -675,12 +670,17 @@ export default component$(() => {
     });
 
     const handleCopyRoomClick$ = $(async () => {
+        // The link must carry the signing fingerprint, so it isn't offered
+        // until the Dilithium keypair exists.
+        if (!fingerprint.value) {
+            notifyError('Still preparing the signing key — try again in a moment');
+            return;
+        }
         const url = buildShareUrl({
             href: loc.url.href,
             code: shareCode.value,
             linkSecret: linkSecret.value,
             fingerprint: fingerprint.value,
-            signingEnabled: signingEnabled.value,
             format: fingerprintFormat.value,
         });
         try {
@@ -710,7 +710,7 @@ export default component$(() => {
         isEncrypting.value ||
         peerStatus.value === 'waiting' ||
         (participantCount.value >= CROWDED_ROOM_PARTICIPANTS && participantCount.value > crowdAcknowledgedAt.value) ||
-        (signingEnabled.value && !fingerprint.value) ||
+        !fingerprint.value ||
         (shareMode.value === 'text' && !messageText.value.trim()) ||
         (shareMode.value === 'file' && (!fileSelected || !channelOpen));
 
@@ -723,14 +723,16 @@ export default component$(() => {
     // Build the share URL based on the picked format. `compact` (URL form) is
     // the only mode that puts the fingerprint *in* the link — the others ship
     // only an `fp-mode` hint so the receiver knows to ask for the OOB code.
-    const shareUrl = buildShareUrl({
-        href: loc.url.href,
-        code: shareCode.value,
-        linkSecret: linkSecret.value,
-        fingerprint: fingerprint.value,
-        signingEnabled: signingEnabled.value,
-        format: fingerprintFormat.value,
-    });
+    const linkReady = Boolean(fingerprint.value);
+    const shareUrl = linkReady
+        ? buildShareUrl({
+              href: loc.url.href,
+              code: shareCode.value,
+              linkSecret: linkSecret.value,
+              fingerprint: fingerprint.value,
+              format: fingerprintFormat.value,
+          })
+        : '';
     const codeRemainingMs = Math.max(0, codeIssuedAt.value + ROOM_CODE_TTL_MS - clockMs.value);
     const showCrowdWarning =
         participantCount.value >= CROWDED_ROOM_PARTICIPANTS && participantCount.value > crowdAcknowledgedAt.value;
@@ -746,7 +748,7 @@ export default component$(() => {
     // the spoken code to pin the signing key.
     const fingerprintBytes = fingerprintBytesStore.bytes;
     const qrFingerprintCode =
-        signingEnabled.value && fingerprintBytes && fingerprintFormat.value !== 'compact'
+        fingerprintBytes && fingerprintFormat.value !== 'compact'
             ? formatFingerprint(fingerprintBytes, fingerprintFormat.value)
             : undefined;
     const qrFingerprintLabel =
@@ -803,22 +805,26 @@ export default component$(() => {
                     Share link
                 </label>
                 <div class="link-row">
-                    <input id="share-link" readOnly value={shareUrl} class="link-input" onFocus$={(_, el) => el.select()} />
-                    <Button onClick$={handleCopyRoomClick$} variant="secondary">
+                    <input
+                        id="share-link"
+                        readOnly
+                        value={linkReady ? shareUrl : 'Preparing signing key…'}
+                        class="link-input"
+                        onFocus$={(_, el) => el.select()}
+                    />
+                    <Button onClick$={handleCopyRoomClick$} variant="secondary" disabled={!linkReady}>
                         Copy link
                     </Button>
-                    <Button type="button" variant="ghost" onClick$={$(() => (showQr.value = !showQr.value))}>
+                    <Button type="button" variant="ghost" disabled={!linkReady} onClick$={$(() => (showQr.value = !showQr.value))}>
                         {showQr.value ? 'Hide QR' : 'Show QR'}
                     </Button>
                 </div>
                 <p class="hint">
-                    {!signingEnabled.value
-                        ? 'Signing is off — the recipient will accept any sender on this room id.'
-                        : fingerprintFormat.value === 'compact'
-                          ? 'The fingerprint is baked into the URL. Anyone who reads the link can verify the sender — but so can a snoop on the channel that carries it.'
-                          : fingerprintFormat.value === 'numeric'
-                            ? 'The link no longer contains the fingerprint. Read the numeric code below to the recipient over a separate channel (in person, phone call, video meeting).'
-                            : 'The link no longer contains the fingerprint. Tell the recipient the alphanumeric code below over a separate channel (in person, phone, video meeting).'}
+                    {fingerprintFormat.value === 'compact'
+                        ? 'The fingerprint is baked into the URL. Anyone who reads the link can verify the sender — but so can a snoop on the channel that carries it.'
+                        : fingerprintFormat.value === 'numeric'
+                          ? 'The link no longer contains the fingerprint. Read the numeric code below to the recipient over a separate channel (in person, phone call, video meeting).'
+                          : 'The link no longer contains the fingerprint. Tell the recipient the alphanumeric code below over a separate channel (in person, phone, video meeting).'}
                 </p>
                 <p class="hint">
                     Whoever opens this link can receive the secret, so send it only to the intended person.{' '}
@@ -826,7 +832,7 @@ export default component$(() => {
                         ? `It stops admitting new receivers in ${formatDurationMs(codeRemainingMs)}; a fresh link is generated after that.`
                         : 'Generating a fresh link…'}
                 </p>
-                {showQr.value && (
+                {showQr.value && linkReady && (
                     <ShareQr
                         url={shareUrl}
                         fingerprintCode={qrFingerprintCode}
@@ -947,30 +953,22 @@ export default component$(() => {
 
                 <EncryptionFamiliesPanel duration={selectedDuration.value} />
 
-                <ToggleInput
-                    checked={signingEnabled.value}
-                    onChange$={$((next: boolean) => (signingEnabled.value = next))}
-                    label="Sign transfers (recommended)"
-                    description="Adds a Dilithium signature pinned to this room URL — protects against an active man-in-the-middle."
-                />
-
-                {signingEnabled.value && (
-                    <div class="stack">
-                        <FingerprintDisplay
-                            bytes={fingerprintBytesStore.bytes ?? null}
-                            label="Signing key fingerprint"
-                            format={fingerprintFormat.value}
-                            onFormatChange$={$((next: FingerprintFormat) => (fingerprintFormat.value = next))}
-                        />
-                        <p class="hint">
-                            <strong>When to switch:</strong> the URL form goes wherever the link goes — if you're forwarding the link
-                            through email, chat, or a server you don't fully trust, an attacker on that channel sees the fingerprint and
-                            can't be caught swapping it. Pick <em>Numeric</em> or <em>Alphanumeric</em> when you can read the code aloud in
-                            a meeting, on a call, or in person; the link stays clean and the verification check moves to a channel the
-                            attacker isn't on.
-                        </p>
-                    </div>
-                )}
+                <div class="stack">
+                    <FingerprintDisplay
+                        bytes={fingerprintBytesStore.bytes ?? null}
+                        label="Signing key fingerprint"
+                        format={fingerprintFormat.value}
+                        onFormatChange$={$((next: FingerprintFormat) => (fingerprintFormat.value = next))}
+                    />
+                    <p class="hint">
+                        Every transfer is signed with this Dilithium key so the receiver can confirm it came from you.{' '}
+                        <strong>When to switch:</strong> the URL form goes wherever the link goes — if you're forwarding the link
+                        through email, chat, or a server you don't fully trust, an attacker on that channel sees the fingerprint and
+                        can't be caught swapping it. Pick <em>Numeric</em> or <em>Alphanumeric</em> when you can read the code aloud in a
+                        meeting, on a call, or in person; the link stays clean and the verification check moves to a channel the
+                        attacker isn't on.
+                    </p>
+                </div>
 
                 {(isEncrypting.value || progress.pct > 0) && (
                     <div class="progress">

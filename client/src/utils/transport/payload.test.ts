@@ -1,26 +1,48 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { FILE_CHUNK_BYTES, FILE_MAX_CIPHERTEXT_BYTES } from '~/constants/transportLimits';
-import { expectedChunkLength, packForWire, unpackFromWire, validateFileMeta } from './payload';
+import { getDilithium } from '~/utils/encryption/cryptoLazy';
+import {
+    expectedChunkLength,
+    fingerprintBytesForPublicKey,
+    packForWire,
+    type SignerKeys,
+    unpackFromWire,
+    validateFileMeta,
+} from './payload';
 
 const payload = { encryptedData: new Uint8Array([1, 2, 3]), layers: [{ type: 1 }] };
 const context = { roomId: 'room', keysDigest: 'digest' };
 
-describe('wire context binding', () => {
-    it('accepts a payload bound to this room and these keys', async () => {
-        const wire = await packForWire(payload, null, context);
-        const result = await unpackFromWire(wire, null, context);
+describe('signed wire format', () => {
+    let signer: SignerKeys;
+    let fingerprint: Uint8Array;
+
+    beforeAll(async () => {
+        signer = (await (await getDilithium()).keyPair()) as SignerKeys;
+        fingerprint = await fingerprintBytesForPublicKey(signer.publicKey);
+    }, 60_000);
+
+    it('accepts a payload signed by the pinned key and bound to this room and these keys', async () => {
+        const wire = await packForWire(payload, signer, context);
+        const result = await unpackFromWire(wire, fingerprint, context);
         expect(result.ok && result.payload.encryptedData).toEqual(payload.encryptedData);
     });
 
     it('rejects a payload made for another room or another receiver', async () => {
-        const wire = await packForWire(payload, null, context);
-        expect(await unpackFromWire(wire, null, { ...context, roomId: 'other' })).toEqual({ ok: false, reason: 'wrong-room' });
-        expect(await unpackFromWire(wire, null, { ...context, keysDigest: 'other' })).toEqual({ ok: false, reason: 'wrong-recipient' });
+        const wire = await packForWire(payload, signer, context);
+        expect(await unpackFromWire(wire, fingerprint, { ...context, roomId: 'other' })).toEqual({ ok: false, reason: 'wrong-room' });
+        expect(await unpackFromWire(wire, fingerprint, { ...context, keysDigest: 'other' })).toEqual({ ok: false, reason: 'wrong-recipient' });
     });
 
-    it('rejects an unsigned payload when a fingerprint is pinned', async () => {
-        const wire = await packForWire(payload, null, context);
-        expect(await unpackFromWire(wire, new Uint8Array(16), context)).toEqual({ ok: false, reason: 'downgrade' });
+    it('rejects a payload signed by a key other than the pinned one', async () => {
+        const wire = await packForWire(payload, signer, context);
+        const otherFingerprint = fingerprint.map((b) => b ^ 0xff);
+        expect(await unpackFromWire(wire, otherFingerprint, context)).toEqual({ ok: false, reason: 'fingerprint-mismatch' });
+    });
+
+    it('rejects unsigned payloads, which the server could otherwise forge', async () => {
+        const forged = JSON.stringify({ signed: false, inner: JSON.stringify({ v: 1, ...context, payload: '{}' }) });
+        expect(await unpackFromWire(forged, fingerprint, context)).toEqual({ ok: false, reason: 'downgrade' });
     });
 });
 

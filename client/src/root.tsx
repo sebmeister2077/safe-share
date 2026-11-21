@@ -1,5 +1,5 @@
 //@ts-nocheck
-import { component$ } from '@builder.io/qwik';
+import { component$, useServerData } from '@builder.io/qwik';
 import { QwikCityProvider, RouterOutlet, ServiceWorkerRegister } from '@builder.io/qwik-city';
 import { RouterHead } from './components/router-head/router-head';
 
@@ -12,6 +12,9 @@ export default component$(() => {
      *
      * Don't remove the `<head>` and `<body>` elements.
      */
+    // Set per request by routes/plugin@security-headers.ts; the service-worker
+    // registration is an inline script, so it needs the CSP nonce too.
+    const nonce = useServerData<string | undefined>('nonce');
 
     return (
         <QwikCityProvider>
@@ -19,7 +22,7 @@ export default component$(() => {
                 <meta charSet="utf-8" />
                 <link rel="manifest" href="/manifest.json" />
                 <RouterHead />
-                <ServiceWorkerRegister />
+                <ServiceWorkerRegister nonce={nonce} />
             </head>
             <body lang="en">
                 <RouterOutlet />

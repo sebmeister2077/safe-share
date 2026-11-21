@@ -103,8 +103,7 @@ Each layer wraps the previous output, so the final ciphertext is decryptable onl
 
 1. `serializePayload` — JSON-stringifies the payload, encoding every `Uint8Array` as `{ __bin: <base64> }` (chunked at 32 KB to avoid call-stack overflow on `String.fromCharCode(...)`).
 2. Wrap it with its context `{ v: 1, roomId, keysDigest, payload }` (`keysDigest` is the SHA-256 of the receiver key bundle used), so a signature cannot be replayed into another room or onto another receiver.
-3. If `signer` is non-null, Dilithium-sign that string and wrap as `{ signed: true, publicKey, signedMessage }`.
-4. Otherwise wrap as `{ signed: false, inner }`. The receiver then sees `'downgrade'` if it had pinned a fingerprint, and rejects.
+3. Dilithium-sign that string and wrap as `{ signed: true, publicKey, signedMessage }`. Signing is mandatory; the share link is only offered once the signing key exists, and a receiver rejects anything unsigned as `'downgrade'`.
 
 ### 7. Send
 
@@ -141,7 +140,7 @@ On success, `dencryptMultipleData` reverses the cascade using the stored private
 
 | Receiver outcome | Most likely cause |
 | --- | --- |
-| `'downgrade'` | Sender disabled signing; receiver had pinned a fingerprint. |
+| `'downgrade'` | Payload was unsigned — senders always sign, so this is a forgery attempt. |
 | `'fingerprint-mismatch'` | Sender's signing key changed (refresh) without re-sharing the URL, or active MITM. |
 | `'signature-invalid'` | Payload was tampered with on the wire. |
 | `'malformed'` | JSON parse failure — usually a corrupt relay frame. |

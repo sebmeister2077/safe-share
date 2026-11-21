@@ -1,4 +1,14 @@
 # https://developers.cloudflare.com/pages/platform/headers/
+# Applies to static files only; SSR pages get their CSP (with a per-request
+# nonce) and these headers from src/routes/plugin@security-headers.ts.
+
+/*
+  Strict-Transport-Security: max-age=63072000; includeSubDomains
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: no-referrer
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+  Cross-Origin-Opener-Policy: same-origin
 
 /*service-worker.js
   Cache-Control: no-store

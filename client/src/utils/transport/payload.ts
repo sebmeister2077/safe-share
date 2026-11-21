@@ -256,12 +256,13 @@ export function saveSigningKeys(roomId: string, keys: SignerKeys): void {
     }
 }
 
-// Outer envelope written to the wire. When signed, the inner serialized payload
-// is wrapped by a Dilithium signed-message and the receiver can both verify
-// authenticity (matching the fingerprint baked into the room URL) and recover
-// the original bytes from `dilithium.open`.
+// Outer envelope written to the wire. Every transfer is signed: the inner
+// serialized payload is wrapped by a Dilithium signed-message so the receiver
+// can verify authenticity (matching the fingerprint from the room URL or the
+// out-of-band code) and recover the original bytes from `dilithium.open`.
+// Unsigned transfers are not supported — without a signature the signalling
+// server, which relays the receiver's public keys, could forge a transfer.
 type SignedWireEnvelope = { signed: true; publicKey: Uint8Array; signedMessage: Uint8Array };
-type UnsignedWireEnvelope = { signed: false; inner: string };
 
 // What a transfer is bound to. Signed together with the payload so a valid
 // signature cannot be replayed into another room or onto another receiver.
@@ -277,11 +278,8 @@ function wrapInner(payload: WirePayload, context: WireContext): string {
     } satisfies ContextualInner);
 }
 
-export async function packForWire(payload: WirePayload, signer: SignerKeys | null, context: WireContext): Promise<string> {
+export async function packForWire(payload: WirePayload, signer: SignerKeys, context: WireContext): Promise<string> {
     const inner = wrapInner(payload, context);
-    if (!signer) {
-        return JSON.stringify({ signed: false, inner } satisfies UnsignedWireEnvelope);
-    }
     const dilithium = await getDilithium();
     const innerBytes = new TextEncoder().encode(inner);
     const signedMessage: Uint8Array = await dilithium.sign(innerBytes, signer.privateKey);
@@ -293,7 +291,7 @@ export async function packForWire(payload: WirePayload, signer: SignerKeys | nul
 }
 
 export type UnpackedWire =
-    | { ok: true; payload: WirePayload; verified: boolean }
+    | { ok: true; payload: WirePayload }
     | {
           ok: false;
           reason: 'downgrade' | 'fingerprint-mismatch' | 'signature-invalid' | 'malformed' | 'wrong-room' | 'wrong-recipient';
@@ -316,15 +314,14 @@ function unwrapInner(inner: string, expected: WireContext): UnpackedWire | { ok:
     }
 }
 
-// Reverses `packForWire`. If `expectedFingerprint` is provided, the wire data
-// MUST be signed and the public key's fingerprint MUST start with those bytes
-// — that's what defeats an active MITM. The expected bytes can be the full
-// 16-byte prefix (URL form) or a shorter prefix (numeric / alpha forms read
-// out-of-band by the user). `expected` is the room id and digest of the public
+// Reverses `packForWire`. The wire data MUST be signed and the public key's
+// fingerprint MUST start with `expectedFingerprint` — that's what defeats an
+// active MITM. The expected bytes can be the full 16-byte prefix (URL form) or
+// a shorter prefix (numeric / alpha forms read out-of-band by the user). `expected` is the room id and digest of the public
 // keys this receiver handed out; a payload bound to anything else is rejected.
 export async function unpackFromWire(
     serialized: string,
-    expectedFingerprint: Uint8Array | null,
+    expectedFingerprint: Uint8Array,
     expected: WireContext,
 ): Promise<UnpackedWire> {
     let outer: any;
@@ -341,12 +338,7 @@ export async function unpackFromWire(
 
     if (!outer || typeof outer !== 'object') return { ok: false, reason: 'malformed' };
 
-    if (!outer.signed) {
-        if (expectedFingerprint && expectedFingerprint.length > 0) return { ok: false, reason: 'downgrade' };
-        if (typeof outer.inner !== 'string') return { ok: false, reason: 'malformed' };
-        const unwrapped = unwrapInner(outer.inner, expected);
-        return unwrapped.ok ? { ok: true, payload: unwrapped.payload, verified: false } : unwrapped;
-    }
+    if (!outer.signed) return { ok: false, reason: 'downgrade' };
 
     const publicKey = outer.publicKey as Uint8Array | undefined;
     const signedMessage = outer.signedMessage as Uint8Array | undefined;
@@ -354,9 +346,8 @@ export async function unpackFromWire(
         return { ok: false, reason: 'malformed' };
     }
 
-    if (expectedFingerprint && expectedFingerprint.length > 0) {
-        const matches = await publicKeyMatchesFingerprintPrefix(publicKey, expectedFingerprint);
-        if (!matches) return { ok: false, reason: 'fingerprint-mismatch' };
+    if (!(await publicKeyMatchesFingerprintPrefix(publicKey, expectedFingerprint))) {
+        return { ok: false, reason: 'fingerprint-mismatch' };
     }
 
     const dilithium = await getDilithium();
@@ -369,7 +360,7 @@ export async function unpackFromWire(
     if (!opened) return { ok: false, reason: 'signature-invalid' };
 
     const unwrapped = unwrapInner(new TextDecoder().decode(opened), expected);
-    return unwrapped.ok ? { ok: true, payload: unwrapped.payload, verified: true } : unwrapped;
+    return unwrapped;
 }
 
 // =====================================================================

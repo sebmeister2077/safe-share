@@ -234,5 +234,7 @@ Firebase authentication, payments, saved user settings, anonymous-user toggle.
 - **NAT traversal:** pure peer-to-peer fails behind symmetric NATs. A public **STUN** server enables most direct connections; a **TURN** server (e.g. coturn) would be needed for the hardest cases, otherwise the encrypted relay fallback is used.
 - **KEM combiner:** implemented — multiple KEM secrets are combined with an HKDF-based combiner (transcript-bound, domain-separated per layer) rather than XOR/naive chaining. See [`client/src/utils/encryption/kemCombiner.ts`](client/src/utils/encryption/kemCombiner.ts).
 - **Large files:** the WebSocket relay buffers data in memory; large transfers should prefer the WebRTC path, with the relay capped to small payloads.
+- **Security headers / CSP:** every server-rendered page gets a Content-Security-Policy with a per-request script nonce plus `'strict-dynamic'`, HSTS, and anti-framing headers from [`client/src/routes/plugin@security-headers.ts`](client/src/routes/plugin@security-headers.ts). Injected inline scripts and event handlers are blocked. Static-host header files (`client/vercel.json`, `client/public/_headers`) only cover static assets and don't apply to SSR responses. The plugin is skipped in `vite dev`.
+- **Mandatory signing:** every transfer is Dilithium-signed and receive links must carry the sender's fingerprint (or an out-of-band code mode); there is no unsigned mode.
 - **This project has not been independently audited.** Do not rely on it for high-stakes secrets yet.
 
