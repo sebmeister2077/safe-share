@@ -35,7 +35,14 @@ The goal is resistance against *"harvest now, decrypt later"* attacks: an advers
 | **The server is compromised or malicious** | The server only brokers the connection (signaling + optional relay) and never holds private keys or plaintext. It also cannot substitute keys or forge transfers: the receiver's public keys are MAC-authenticated with a secret in the link's `#fragment`, and every transfer is Dilithium-signed and pinned to the sender's fingerprint. See [docs/security-model.md](docs/security-model.md). |
 | **Eavesdropper on the wire** | Payload is encrypted client-side before it leaves the browser (end-to-end). |
 
-**Out of scope / assumptions:** the integrity of the user's own device and browser, and out-of-band sharing of the room link/code (the link itself should be sent over a trusted channel).
+**Out of scope / assumptions:** the integrity of the user's own device and browser.
+
+**Sharing the link:** a trusted channel is best, but the link can also travel over an untrusted one (email, a chat app, a message relayed by someone else) if the sender is then confirmed over a separate trusted channel, such as a phone or video call or in person:
+
+- **Numeric / Alphanumeric mode** — pick it on the share page. The link then carries no fingerprint; the sender reads the 20-digit or 16-character code aloud and the receiver types it in. Transfers signed by any other key are rejected automatically.
+- **URL mode** — the fingerprint is inside the link. Compare it on both screens over the trusted channel (the sender's and receiver's pages both show it, in any of the three formats); a mismatch means the link was tampered with.
+
+Either way, a swapped or impersonated sender is caught. What an untrusted channel still leaks is the link itself: whoever reads it can open it and try to act as the receiver while its join code is valid (5 minutes). The sender sees a warning when more than two people are in the room. See [docs/security-model.md](docs/security-model.md#known-gaps).
 
 ---
 
