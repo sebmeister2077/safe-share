@@ -4,7 +4,9 @@ A web app for sending sensitive information (text and files) to another person o
 
 The goal is resistance against *"harvest now, decrypt later"* attacks: an adversary recording today's traffic in the hope that a future quantum computer (running Shor's algorithm) will break classical RSA/ECC encryption. By layering several independent PQC algorithms, the data stays protected even if one algorithm (or its implementation) is later broken.
 
-> Status: **work in progress.** The room/handshake skeleton and the encryption primitives exist, but the end-to-end transfer is being completed. See [Current status](#current-status) and [Roadmap](#roadmap).
+> Status: **working beta.** Text and file transfer work end-to-end (peer-to-peer WebRTC with an encrypted relay fallback) and were hardened by a security audit. Not independently audited. See [Current status](#current-status).
+>
+> **AI agents / new contributors:** start with [AGENTS.md](AGENTS.md) (commands, architecture, security invariants) and [docs/](docs/README.md).
 
 ---
 
@@ -29,8 +31,8 @@ The goal is resistance against *"harvest now, decrypt later"* attacks: an advers
 | --- | --- |
 | **Harvest-now-decrypt-later** | Encrypt with post-quantum algorithms so recorded traffic stays secret against future quantum attacks. |
 | **A single PQC algorithm/implementation is broken** | Cascade *multiple, independent* algorithms (and avoid relying on a single library maintainer). Breaking the data requires breaking **every** layer. |
-| **A PQC library misbehaves** | Run a self-test round-trip before sending; any algorithm that fails to encrypt/decrypt correctly is disabled automatically. |
-| **The server is compromised or malicious** | The server only brokers the connection (signaling + optional relay). It never holds private keys or plaintext. With the WebRTC path, the ciphertext does not pass through the server at all. |
+| **A PQC library misbehaves** | *Planned:* a self-test round-trip before sending that disables failing algorithms. Today a misbehaving library surfaces as a decrypt failure. |
+| **The server is compromised or malicious** | The server only brokers the connection (signaling + optional relay) and never holds private keys or plaintext. It also cannot substitute keys or forge transfers: the receiver's public keys are MAC-authenticated with a secret in the link's `#fragment`, and every transfer is Dilithium-signed and pinned to the sender's fingerprint. See [docs/security-model.md](docs/security-model.md). |
 | **Eavesdropper on the wire** | Payload is encrypted client-side before it leaves the browser (end-to-end). |
 
 **Out of scope / assumptions:** the integrity of the user's own device and browser, and out-of-band sharing of the room link/code (the link itself should be sent over a trusted channel).
@@ -41,7 +43,7 @@ The goal is resistance against *"harvest now, decrypt later"* attacks: an advers
 
 There are two roles: a **Sender** (shares the secret) and a **Receiver** (collects it). A short-lived **room** connects them.
 
-1. **Sender** opens a share page, which creates a room on the signaling server and produces a room link (optionally protected by a one-time code).
+1. **Sender** opens a share page, which creates a room on the signaling server and produces a room link carrying a 5-minute join code, the sender's signing-key fingerprint and (in the `#fragment`) a secret that authenticates the receiver.
 2. **Sender** delivers the link to the **Receiver** out of band (chat, in person, etc.). For in-person handoff, the sender can also display the link as a QR code so the receiver's phone camera opens it directly — see [signing-and-fingerprint.md](docs/signing-and-fingerprint.md#qr-handoff).
 3. **Receiver** opens the link and joins the room.
 4. The two clients perform a **key exchange**: the receiver generates key pairs for the KEM algorithms and sends only its **public** keys to the sender (private keys never leave the receiver).
@@ -61,11 +63,11 @@ The WebSocket (Socket.IO) server is always used for **signaling**: room lifecycl
 A key distinction the design enforces: **confidentiality** (KEM + symmetric cipher) and **authenticity** (signatures) are different jobs.
 
 - **Confidentiality — layered KEMs + AEAD + HKDF combiner.** Each selected Key Encapsulation Mechanism (Kyber/ML-KEM, NTRU, McEliece, HQC, FrodoKEM) produces a shared secret with the receiver. Rather than keying each `AES-GCM` layer from its own secret in isolation, all KEM shared secrets are fed into an HKDF-based **KEM combiner** that derives a distinct per-layer key bound to *every* shared secret plus a transcript over the full algorithm list and every KEM ciphertext. An attacker must break **all** KEMs before they can peel even a single layer, and tampering with the algorithm list or any KEM ciphertext changes the derived keys (downgrade resistance). HPKE (RFC 9180) stays self-contained — it already derives its key via HKDF internally.
-- **Authenticity — one signature.** A single PQC signature scheme (ML-DSA/Dilithium or Falcon) signs the ciphertext so the receiver can verify it came from the sender untampered. *Cascading multiple signatures adds no confidentiality* — only one is needed for authenticity.
+- **Authenticity — one signature.** Every transfer is signed with the sender's per-room CRYSTALS-Dilithium key, bound to the room and the receiver's keys, and verified against the fingerprint in the link (or a code read out of band). Signing is mandatory. *Cascading multiple signatures adds no confidentiality* — only one is needed for authenticity.
 - **User-selectable strength.** The user picks an "encryption duration" tier (Fast → Ultra High). Higher tiers add slower but independent algorithms.
-- **Self-test safety net.** Before a real transfer, each selected algorithm is exercised with a round-trip test; failing algorithms are dropped so a buggy library can never silently corrupt or weaken the transfer.
+- **Self-test safety net (planned, not implemented).** Exercise each selected algorithm with a round-trip before a real transfer and drop failing ones.
 
-> Note: the original prototype treated signature schemes (SPHINCS+, Dilithium, Falcon) as if they provided confidentiality. They do not — they provide authenticity. The roadmap separates these roles.
+> Note: the cascade still contains signature schemes (SPHINCS+, superSPHINCS, Falcon, superDilithium, MAYO) as "layers". They sign with throwaway keys and provide neither confidentiality nor sender authenticity; confidentiality comes from the KEM/HPKE layers and authenticity from the outer Dilithium signature. See [docs/security-model.md#known-gaps](docs/security-model.md#known-gaps).
 
 ---
 
@@ -127,7 +129,7 @@ sequenceDiagram
 
 ## Tech stack
 
-- **Client:** [Qwik](https://qwik.dev/) + Qwik City, Vite, Tailwind CSS, `socket.io-client`. PQC libraries: `crystals-kyber-js`, `hpke-js` / `@hpke/core`, `ntru`, `mceliece`, `dilithium-crystals`, `superdilithium`, `falcon-crypto`, `sphincs`, `supersphincs`. Firebase auth is planned but not yet a dependency.
+- **Client:** [Qwik](https://qwik.dev/) + Qwik City (SSR), Vite, Tailwind CSS, `socket.io-client`. PQC libraries: `crystals-kyber-js`, `@hpke/core`, `ntru`, `mceliece`, `@oqs/liboqs-js` (HQC, FrodoKEM, MAYO), `dilithium-crystals`, `superdilithium`, `falcon-crypto`, `sphincs`, `supersphincs`. Tests: Vitest. Firebase auth is planned but not yet a dependency.
 - **Server:** [NestJS](https://nestjs.com/) 11 with `@nestjs/websockets` + `@nestjs/platform-socket.io` (Socket.IO 4). Acts as the signaling/relay broker; rooms are kept in memory.
 
 ---
@@ -135,18 +137,22 @@ sequenceDiagram
 ## Project structure
 
 ```
+AGENTS.md  Guide for AI agents (also read by CLAUDE.md / .github/copilot-instructions.md)
 backend/   NestJS signaling server
   src/
-    gateway/gateway.ts        Socket.IO room gateway (create/join/leave, codes, key handshake, relay)
-    enums/SocketEventTypes.ts WebSocket event names
-    models/Room.d.ts          In-memory room shape
+    gateway/gateway.ts                 Socket.IO gateway (rooms, join codes, key handshake, WebRTC signalling, relay)
+    gateway/abuse-control.service.ts   rate limits, room caps, client-IP resolution
+    constants/                         abuse limits, origin allow-list, transport limits
+    enums/SocketEventTypes.ts          WebSocket event names (mirrors the client)
 client/    Qwik web client
   src/
-    routes/share/[roomId]/    Sender page
-    routes/receive/[roomId]/  Receiver page
-    utils/encryption/         encrypt / decrypt / key generation / handshake
-    enums/                    encryptionTypes, encryptionDuration, SocketEventTypes
-    models/                   Room + TypeScript utility types
+    routes/share/[roomId]/             Sender page
+    routes/receive/[roomId]/           Receiver page
+    routes/plugin@security-headers.ts  Per-request CSP nonce + security headers
+    utils/encryption/                  cascade encrypt/decrypt, KEM combiner, keygen, receiver auth
+    utils/transport/                   wire format + signing, WebRTC peers
+    enums/                             encryptionTypes, encryptionDuration, SocketEventTypes
+docs/      Architecture, security model, development guide
 ```
 
 ---
@@ -154,6 +160,8 @@ client/    Qwik web client
 ## Getting started
 
 Prerequisites: Node.js (LTS) and npm.
+
+Full guide (env vars, preview/E2E testing, CI, deployment): [docs/development.md](docs/development.md).
 
 ### 1. Server
 
@@ -193,36 +201,31 @@ CLIENT_IP_HEADER=                            # header carrying the real client I
 ## Current status
 
 **Implemented**
-- Room lifecycle over Socket.IO: create, join, leave, disconnect cleanup.
-- Join codes enforced on join, expiring after 5 minutes (one-time-code mode supported).
-- Public-key handshake events (`RequestPublicRequestKey` / `SendPublicRequestKey`).
-- Per-algorithm encrypt/decrypt primitives and a cascading `encryptMultipleTimes` / `dencryptMultipleData` pipeline.
-- "Encryption duration" tiers mapping to algorithm cascades.
+- Room lifecycle over Socket.IO with abuse control (rate limits, per-IP caps, TTLs) and automatic rejoin after reconnects.
+- Join codes enforced on join, 5-minute expiry with automatic link rotation (one-time-code mode supported server-side).
+- Authenticated public-key handshake (receiver keys MAC'd with the link's `#fragment` secret).
+- Cascading `encryptMultipleTimes` / `dencryptMultipleData` with an HKDF KEM combiner; four "encryption duration" tiers.
+- Mandatory Dilithium signing bound to room + receiver keys; fingerprint in the link or read out of band (numeric/alphanumeric, QR handoff).
+- Transport: per-receiver WebRTC data channels (text + files up to 100 MB) with an encrypted WebSocket relay fallback for text (≤ 1 MB).
+- Security headers: per-request nonce CSP, HSTS, origin allow-list; CI with audits, tests and pinned actions.
 
-**Unfinished / known issues**
-- The sender encrypts but did not emit the ciphertext; the receiver had no handler to receive/decrypt it. (Being wired up.)
-- The receiver was sending its **private** keys to the sender — it must keep them locally and send only public keys.
-- The signaling relay only targeted the most-recently-joined receiver.
-- Signature vs. encryption roles are conflated (see [Cryptographic design](#cryptographic-design)).
-- No WebRTC transport yet (relay only).
-- File sending UI not built (text only so far).
-- No persistence (rooms are in-memory).
+**Known limitations**
+- Anyone holding the full link can act as the receiver while the code is valid (short authentication string planned).
+- No pre-send algorithm self-test; signature schemes in the cascade add no security (see the note above).
+- WebRTC reveals peers' IP addresses; no TURN server (hard NATs fall back to the relay, text only).
+- No persistence (rooms are in-memory); both people must be online at once.
 
 ---
 
 ## Roadmap
 
-**Phase 1 — Finish the MVP (relay transport)**
-Wire the sender to actually transmit the ciphertext; add the receiver decrypt handler; have the receiver retain private keys and share only public keys; fix server-side receiver targeting; define a serializable wire payload.
+**Phase 1 — MVP (relay transport)** — ✅ done.
 
-**Phase 2 — Correct & consolidate crypto**
-Separate KEM-cascade confidentiality (combined via HKDF) from a single PQC signature for authenticity; consolidate toward standardized ML-KEM / ML-DSA; gate slow schemes behind "Ultra High"; add the pre-send self-test; move heavy crypto into a Web/Service Worker.
+**Phase 2 — Correct & consolidate crypto** — partly done: HKDF KEM combiner ✅, single outer signature ✅, slow schemes behind "Ultra High" ✅. Open: remove/replace the signature "layers" in the cascade, consolidate toward ML-KEM / ML-DSA, pre-send self-test, move heavy crypto into a Web Worker.
 
-**Phase 3 — WebRTC hybrid transport**
-Use the gateway for SDP/ICE signaling; transfer over an `RTCDataChannel`; fall back to the WebSocket relay automatically; add file chunking + reassembly.
+**Phase 3 — WebRTC hybrid transport** — ✅ done (per-receiver data channels, relay fallback, file chunking + reassembly).
 
-**Phase 4 — Hardening**
-Enforce one-time codes; CORS from `CLIENT_URL`; timeouts, aborts, and error UX; file picker with progress and size limits.
+**Phase 4 — Hardening** — ✅ done (join codes, origin allow-list, receiver authentication, mandatory signing, CSP/HSTS, timeouts/aborts, file limits). Next: short authentication string between sender and receiver.
 
 **Phase 5 — Accounts (deferred)**
 Firebase authentication, payments, saved user settings, anonymous-user toggle.

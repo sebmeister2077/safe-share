@@ -49,11 +49,12 @@ Defense in depth lives in the gateway:
 ```ts
 // backend/src/gateway/gateway.ts
 @SubscribeMessage(SocketEventTypes.SendRoom)
-onSendRoom(@MessageBody('roomId') roomId, @MessageBody('data') data: string, ...) {
+onSendRoom(@MessageBody('data') data: string, @ConnectedSocket() client: Socket) {
+  const room = this.requireSenderRoom(client); // sender-only, caller's own room
   if (Buffer.byteLength(data, 'utf8') > RELAY_WIRE_MAX_BYTES) {
     throw new HttpException('Payload too large for relay', HttpStatus.PAYLOAD_TOO_LARGE);
   }
-  this.server.to(roomId).except(client.id).emit(SocketEventTypes.SendRoom, data);
+  this.server.to(room.id).except(client.id).emit(SocketEventTypes.SendRoom, data);
 }
 ```
 

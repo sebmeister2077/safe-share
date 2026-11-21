@@ -11,7 +11,15 @@
 
 ## Transport / UX
 
--Multi-recipient rooms. Today the relay only targets the latest joiner. Support N receivers explicitly: sender encrypts once per receiver public key (or uses a group KEM combiner) and the gateway fans out.
+-Multi-recipient rooms. Today each Send encrypts to one authenticated receiver's keys (the sender keeps one WebRTC peer per receiver and warns when 3+ people are in the room). Support N receivers explicitly: sender encrypts once per receiver public key (or uses a group KEM combiner) and the gateway fans out.
+
+-Short authentication string (SAS). Derive a short code from the authenticated receiver key bundle, show it on both screens and let the users compare it before Send — closes the "anyone holding the full link can act as the receiver" gap (see docs/security-model.md#known-gaps).
+
+-Pre-send algorithm self-test (described in the README design, not implemented).
+
+-Remove or replace the signature-scheme "layers" in the cascade (they sign with throwaway keys and add no security).
+
+-Optional "relay only" mode for users who must not reveal their IP to the other peer (deferred).
 
 -"Drop box" mode (asynchronous send). Sender uploads ciphertext + receiver public key while receiver is offline; receiver pulls when they show up. Server still can't read it. Solves the "both online at once" UX limitation.
 

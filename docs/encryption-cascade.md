@@ -10,23 +10,26 @@ Standard practice in PQ deployments today: each finalist algorithm has a differe
 
 [`client/src/enums/encryptionTypes.ts`](../client/src/enums/encryptionTypes.ts) lists the available types. They group into:
 
-| Family | Member(s) | Backed by |
+| Family | Member(s) | Backed by (see `utils/encryption/cryptoLazy.ts`) |
 | --- | --- | --- |
-| Lattice (Module-LWE) | `crystalsKyber` | `mlkem` (npm) |
-| Lattice (NTRU) | `ntru` | `ntru-js` (npm) |
-| Lattice (LWE, Frodo) | `frodokem` | `liboqs-js` |
-| Code-based | `mceliece`, `hqc` | `mceliece` (npm), `liboqs-js` |
-| Hybrid public-key encryption | `hpkeJs` | `@hpke/core` (X25519+ChaCha20-Poly1305) — the classical anchor |
-| Symmetric | `chacha20`, `aes256` | WebCrypto (AES-GCM) and `@noble/ciphers` |
-| Signature (separate) | `dilithium`, `sphincs`, `superSphincs` | `pqcrypto.js`, `sphincs`, `supersphincs` |
+| Lattice (Module-LWE) | `crystalsKyber` | `crystals-kyber-js` (Kyber1024) |
+| Lattice (NTRU) | `ntru` | `ntru` |
+| Lattice (LWE, Frodo) | `frodokem` | `@oqs/liboqs-js` (FrodoKEM-976-AES) |
+| Code-based | `mceliece`, `hqc` | `mceliece`, `@oqs/liboqs-js` (HQC-256) |
+| Hybrid public-key encryption | `hpkeJs` | `@hpke/core` (DHKEM P-256, HKDF-SHA256, AES-128-GCM) — the classical anchor |
+| Signature schemes used as "layers" | `superdilithium`, `falcon`, `dilithiumCrystals`, `mayo`, `sphincs`, `supersphincs` | `superdilithium`, `falcon-crypto`, `dilithium-crystals`, `@oqs/liboqs-js` (MAYO-5), `sphincs`, `supersphincs` |
 
-Tiers in [`encryptionDuration.ts`](../client/src/enums/encryptionDuration.ts) pick which subset to cascade. `Fast` uses ~2 KEM layers; `UltraHigh` adds Classic McEliece and SPHINCS+ on top, which is why receiver-side keygen and sender-side signing both balloon.
+KEM layers are wrapped with WebCrypto AES-GCM keyed by the combiner below.
+
+> **Signature layers add no security.** Each signature "layer" generates a throwaway keypair, signs the data and ships the public key in the layer descriptor, so it provides neither confidentiality nor sender authenticity. Sender authenticity comes only from the outer Dilithium envelope (see [signing-and-fingerprint.md](signing-and-fingerprint.md)). Removing or replacing these layers is on the backlog.
+
+Tiers in [`encryptionDuration.ts`](../client/src/enums/encryptionDuration.ts) (`encryptionDurationMappings`) pick which subset to cascade: `Fast` = superDilithium, HPKE, Falcon, NTRU, Kyber, FrodoKEM, MAYO; `Medium` adds Dilithium and HQC; `High` adds Classic McEliece; `UltraHigh` adds SPHINCS+ and superSPHINCS — which is why receiver-side keygen (McEliece) and sender-side signing (SPHINCS+) balloon on the top tiers.
 
 ## Order
 
 `getCascadingEncryptionTypesForDuration(tier)` returns the layer order. The cascade applies them in the returned order; the receiver reverses the array and decrypts in reverse.
 
-The cheapest layer goes innermost (closest to plaintext) and the heaviest outermost. This produces predictable size growth and lets us stop early in `encryptMultipleTimes` if a layer fails. Order is also bound into the **KEM combiner** transcript (below), so it is part of what the AEAD tags authenticate — an attacker cannot silently reorder or drop layers.
+Tiers are cumulative and applied in tier order (all `Fast` algorithms first, then `Medium`, …), so heavier algorithms from higher tiers sit outermost. `encryptMultipleTimes` stops early if a layer fails. Order is also bound into the **KEM combiner** transcript (below), so it is part of what the AEAD tags authenticate — an attacker cannot silently reorder or drop layers.
 
 ## KEM combiner (HKDF)
 
@@ -81,7 +84,7 @@ A failure at any layer returns `null`; the UI surfaces "Failed to decrypt the re
 
 ## Notable cost (sender wall time)
 
-From `/memories/repo/perf-notes.md`, on i7-9750H Node 22 (browser is ~1.5–2× cold):
+Measured on an i7-9750H with Node 22 (browser is ~1.5–2× slower when cold); `client/scripts/bench-pq.mjs` reproduces the HQC / FrodoKEM / MAYO rows:
 
 | Algorithm | keypair | sign / encap | open / decap |
 | --- | --- | --- | --- |

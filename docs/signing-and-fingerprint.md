@@ -12,6 +12,8 @@ On mount, the sender browser:
 
 The fingerprint travels out-of-band — either inside the share URL (compact mode) or read aloud over a separate channel (numeric/alpha modes). The receiver never gets the public key directly; it only checks that the public key in a signed message hashes to the same fingerprint it expects.
 
+The share link is only shown (and the Copy/QR buttons only enabled) once the keypair exists, so every link carries a trust anchor. This document covers the **sender → receiver** direction. The opposite direction — proving to the sender that the public keys it encrypts to came from the receiver holding the link — is the HMAC over the key bundle keyed by the link's `#k` secret; see [security-model.md](security-model.md) (control 3) and `client/src/utils/encryption/receiverAuth.ts`.
+
 ## URL formats
 
 | Format | URL contents | OOB requirement | Defeats |
@@ -51,6 +53,9 @@ Signing is mandatory. There is no unsigned mode: the signalling server relays th
 2. The wire **must** be `signed: true`. Returns `{ ok: false, reason: 'downgrade' }` otherwise.
 3. Compare `SHA-256(publicKey)[0..expectedFingerprint.length] === expectedFingerprint` (leading-byte match — the comparison is over whatever the OOB code carried).
 4. `dilithium.open(signedMessage, publicKey)` recovers the inner JSON. Failure returns `'signature-invalid'`.
+5. The inner JSON is `{ v: 1, roomId, keysDigest, payload }`. `roomId` must equal this room (`'wrong-room'`) and `keysDigest` (SHA-256 of the public-key bundle the receiver handed out for this Send) must match (`'wrong-recipient'`). This stops a valid signature from being replayed into another room or onto another receiver.
+
+In `numeric` / `alpha` mode the receiver has no fingerprint until the user types the code: a text payload is stashed and verified once the code is entered, while a `file-meta` frame is refused with a prompt to enter the code and have the sender resend (chunks can't be stashed).
 
 ## Signed file frames
 
@@ -68,6 +73,8 @@ A per-chunk signature would be ~3 KB extra per 64 KB chunk (≈5 % overhead) for
 | `downgrade` | The payload was not signed. Senders always sign, so treat as forgery/MITM. |
 | `fingerprint-mismatch` | The sender's signing key is not the one the URL/OOB code points at. Likely cause: sender refreshed and a new key was minted before the URL was re-shared. Worst case: active MITM. The receiver re-shows the OOB code prompt so the user can retry. |
 | `signature-invalid` | The signed message did not verify under the bundled public key. Definitely tampered with. |
+| `wrong-room` | Validly signed, but for a different room. Replay attempt. |
+| `wrong-recipient` | Validly signed, but encrypted to a different receiver's keys (e.g. another tab in the same room answered the key request). |
 | `malformed` | JSON parse failure. Usually a corrupt relay frame. |
 
 The receiver UI surfaces each reason in a distinct toast and flips `status.value = 'rejected'` so a tampered transfer cannot accidentally be displayed as "received".

@@ -1,0 +1,107 @@
+# Development guide
+
+Everything needed to build, run, test and ship safeshare. Commands are run inside `backend/` or `client/` (there is no root `package.json`). Examples use PowerShell; the primary dev environment is Windows.
+
+## Prerequisites
+
+- Node.js 20+ (CI uses 20; 22 also works) and npm.
+- A Chromium-based browser for manual WebRTC testing.
+
+## Setup
+
+```powershell
+cd backend; npm ci
+cd ..\client; npm ci
+```
+
+### Environment variables
+
+**Client** — `client/.env` (gitignored; values are baked in at build time, only `PUBLIC_*` reach the browser):
+
+| Variable | Example | Notes |
+| --- | --- | --- |
+| `PUBLIC_API_URL` | `http://localhost:3000` | Signalling server. Also feeds the CSP `connect-src`. If unset (or `localhost` in production), the client uses `window.location.origin`. Production: `https://sahe-file-share.fly.dev`. |
+
+**Backend** — process env or `backend/.env`:
+
+| Variable | Example | Notes |
+| --- | --- | --- |
+| `PORT` | `3000` | |
+| `NODE_ENV` | `production` | In production an unset `CLIENT_URL` denies every browser origin. |
+| `CLIENT_URL` | `https://safeshare.live` | Comma-separated browser-origin allow-list for CORS **and** WebSocket upgrades. Unset outside production ⇒ any origin. |
+| `CLIENT_IP_HEADER` | `Fly-Client-IP` | Header (set by the edge proxy, not spoofable) carrying the client IP for per-IP limits. Takes precedence over `TRUST_PROXY`. |
+| `TRUST_PROXY` | `false` | `true` behind a single trusted proxy: use the right-most `X-Forwarded-For` hop. |
+
+## Running locally
+
+```powershell
+# terminal 1
+cd backend; npm run start:dev          # http://localhost:3000, watch mode
+# terminal 2
+cd client; npm run dev                 # http://localhost:5173, Vite SSR dev server
+```
+
+Open `/share/<anything>` in one tab and paste the generated link into another. `npm run dev` does **not** apply the CSP plugin and has dev-only timing; use the preview flow below for anything security- or performance-sensitive.
+
+## Production-like end-to-end run (preview)
+
+This is the most faithful local test: production bundle, real SSR, the security-headers plugin (nonce CSP, HSTS) active.
+
+```powershell
+# backend, allowing only the preview origin
+cd backend; npm run build
+$env:CLIENT_URL = 'http://localhost:4173'; $env:NODE_ENV = 'production'; node dist/main.js
+
+# client (separate terminal)
+cd client; npm run build.client; npm run build.preview
+npx vite preview --port 4173 --strictPort
+```
+
+Checks worth doing after relevant changes:
+
+- `curl.exe -sI http://localhost:4173/share/x/` shows `content-security-policy` with a fresh `'nonce-…'` per request and `strict-transport-security`.
+- Browser console on share/receive pages shows no `Content Security Policy` violations during a High-tier transfer (exercises McEliece/liboqs WASM).
+- Origin enforcement: `curl.exe -s -o NUL -w "%{http_code}" -H "Origin: https://evil.example" "http://localhost:3000/socket.io/?EIO=4&transport=polling"` → `403`.
+- Text transfer (relay and peer-to-peer), file transfer, receiver reload, backend restart (both sides should rejoin), wrong/expired code (receiver shows "link expired").
+
+## Tests, lint, type-check
+
+| | Client | Backend |
+| --- | --- | --- |
+| Unit tests | `npm test` (Vitest; `src/**/*.test.ts`; config `vitest.config.mts` without Qwik plugins) | `npx jest --runInBand` (`src/**/*.spec.ts`; `src/...` alias mapped in `package.json`) |
+| Type-check | `npm run build.types` | `npm run build` |
+| Lint | `npx eslint "src/**/*.ts*"` — warnings are pre-existing; errors must be 0. `npm run lint` always exits 0, don't rely on it | `npm run lint` (applies fixes) |
+| Audit | `npm audit --omit=dev --audit-level=high` | same |
+
+Existing suites: `receiverAuth.test.ts` (MAC), `payload.test.ts` (signed wire format, context binding, file metadata), `securityHeaders.test.ts` (CSP); `gateway.spec.ts` (join codes, room/role scoping, reconnect re-announce), `abuse-control.service.spec.ts` (client IP). Dilithium keygen runs in Vitest, so prefer real signatures over mocks.
+
+## CI and deployment
+
+- **CI** — `.github/workflows/ci.yml` on every PR and push to `main`: for each package `npm ci`, production audit, type-check, lint (client), tests, build.
+- **Backend deploy** — `.github/workflows/main_sfs-dev-api.yml` on push to `main` touching `backend/**`: build, test, `flyctl deploy` (app `sahe-file-share`, config `backend/fly.toml`, secret `FLY_API_TOKEN`).
+- **Client deploy** — production is `https://safeshare.live`. The repo's build targets Cloudflare Pages (`npm run build` → `qwik build`, server build via `adapters/cloudflare-pages`; `npm run deploy` → `wrangler pages deploy ./dist`), while a `vercel.json` also exists and the owner reports Vercel. Treat the host as unconfirmed and keep security headers in the app (`routes/plugin@security-headers.ts`), not in host config. After a deploy, verify with `curl -I https://safeshare.live/`.
+- Protocol changes (socket payloads, wire envelope, MAC input) require deploying backend and client together.
+- Actions are pinned to commit SHAs (Dependabot updates them weekly).
+
+## Common tasks
+
+**Add a socket event**
+1. Add it to `backend/src/enums/SocketEventTypes.ts` and `client/src/enums/SocketEventTypes.ts`.
+2. Handler in `backend/src/gateway/gateway.ts`: `abuseControl.consume` → `requireSenderRoom`/`requireReceiverRoom` → validate payload → emit within that room only. Add a rate limit in `backend/src/constants/abuse.ts` if the default doesn't fit.
+3. Client listener registered before any emit; consider reconnect behaviour.
+4. Test in `gateway.spec.ts`; document in `docs/room-lifecycle.md`.
+
+**Add an encryption algorithm** — touch every place that switches on `EncryptionTypes`:
+`enums/encryptionTypes.ts` (enum + label), `enums/encryptionDuration.ts` (tier mapping + cost estimate), `enums/encryptionFamilies.ts`, `utils/encryption/cryptoLazy.ts` (lazy loader), `encryptData.ts`, `decryptData.ts`; for KEMs also `handlePrepareEncription.ts` (`encryptionsThatRequireInput`), `prepareKeyGens.ts`, `kemCombiner.ts`, the public-key switch in `routes/share/[roomId]/index.tsx` and the two decrypt-option switches in `routes/receive/[roomId]/index.tsx`. CommonJS libraries must be added to `ssr.external` in `client/vite.config.ts`. Run a full transfer on every tier that includes it.
+
+**Change a size limit** — edit both `client/src/constants/transportLimits.ts` and `backend/src/constants/transportLimits.ts`, and `docs/size-limits.md`.
+
+## Troubleshooting
+
+- **Edits from scripts show `?` instead of `—`, `…`, `→`:** PowerShell pipes re-encode non-ASCII. Write the script to a UTF-8 file and run it, or use an editor.
+- **CRLF vs LF noise:** git stores LF, Windows checkouts use CRLF; expected.
+- **"Lost connection to the server" toast:** socket.io gave up after 5 reconnect attempts; reload.
+- **Receiver says the link expired:** codes last 5 minutes; copy a fresh link from the sender page.
+- **Receive page says the link doesn't identify the sender:** the link lacks `fp`/`fp-mode` (e.g. hand-edited); signing is mandatory.
+- **Preview returns 404 / connection refused right after start:** wait for `vite preview` to print its URL.
+- **`client/.vercel/output`** is a stale local artifact from an old Vercel adapter; ignore it.

@@ -1,0 +1,115 @@
+# AGENTS.md — guide for AI coding agents
+
+This is the single source of truth for any LLM agent (GitHub Copilot, Claude, etc.) working in this repo. Read it before changing code. `CLAUDE.md` and `.github/copilot-instructions.md` point here; path-specific rules live in `.github/instructions/`. **Keep this file current** — if you change an architectural fact, command, or invariant listed here, update it (and the matching doc in `docs/`) in the same change.
+
+## What this project is
+
+**safeshare** (repo `safe-file-share`) sends a secret (text ≤ 1 MB via relay, files ≤ 100 MB via WebRTC) from one browser tab to another, end-to-end encrypted with a cascade of post-quantum algorithms. Two roles: a **sender** (`/share/<roomId>`) and a **receiver** (`/receive/<roomId>?…#k=…`). A NestJS Socket.IO server brokers rooms, the public-key handshake and WebRTC signalling, and relays ciphertext when peer-to-peer fails. **The server must never be able to read or forge a transfer** — most design decisions follow from that.
+
+## Repository map
+
+```
+backend/                     NestJS 11 + Socket.IO 4 signalling/relay server (in-memory, no DB)
+  src/main.ts                HTTP bootstrap, CORS via constants/origins.ts
+  src/gateway/gateway.ts     ALL socket events: rooms, join codes, key handshake relay, WebRTC signalling, relay
+  src/gateway/abuse-control.service.ts   per-IP / per-event rate limits, room caps, client-IP resolution
+  src/constants/             abuse.ts (limits), origins.ts (CLIENT_URL allow-list), transportLimits.ts, time.ts
+  src/enums/SocketEventTypes.ts          event names — MUST mirror client/src/enums/SocketEventTypes.ts
+  fly.toml                   Fly.io deploy config (env: CLIENT_URL, CLIENT_IP_HEADER)
+client/                      Qwik + Qwik City (SSR) + Vite + Tailwind
+  src/routes/share/[roomId]/index.tsx     sender page (room setup, key request, encrypt, send)
+  src/routes/receive/[roomId]/index.tsx   receiver page (link parsing, keygen, verify, decrypt)
+  src/routes/plugin@security-headers.ts   per-request CSP nonce + HSTS etc. for every SSR response
+  src/utils/encryption/      encryptData / decryptData (cascade), kemCombiner (HKDF), prepareKeyGens,
+                             handlePrepareEncription (sender key request), receiverAuth (link secret + MAC),
+                             cryptoLazy (lazy imports of every PQC lib)
+  src/utils/transport/       payload.ts (wire format, signing, fingerprints, file-meta validation),
+                             webrtc.ts (per-receiver peers), socketUrl.ts
+  src/utils/securityHeaders.ts            CSP / header builder used by the plugin
+  src/constants/             transportLimits.ts (mirrors backend), time.ts (keyExchangeTimeoutMs)
+  src/enums/                 encryptionTypes, encryptionDuration (tiers), SocketEventTypes
+  vercel.json, public/_headers            static-asset headers only (see "Deployment")
+docs/                        architecture docs — index in docs/README.md
+.github/workflows/           ci.yml (PR/main checks), main_sfs-dev-api.yml (backend deploy to Fly)
+```
+
+## Commands (verified)
+
+Run from the package directory. Node 20+ (CI uses 20). Windows/PowerShell is the primary dev environment.
+
+| Task | Client (`client/`) | Backend (`backend/`) |
+| --- | --- | --- |
+| Install | `npm ci` | `npm ci` |
+| Dev server | `npm run dev` (Vite SSR, :5173 — **no CSP in dev**) | `npm run start:dev` (:3000) |
+| Type-check | `npm run build.types` | `npm run build` |
+| Unit tests | `npm test` (Vitest, `src/**/*.test.ts`) | `npx jest --runInBand` (`src/**/*.spec.ts`) |
+| Lint | `npx eslint "src/**/*.ts*"` (`npm run lint` swallows errors) | `npm run lint` (auto-fixes) |
+| Prod-like build | `npm run build.client` then `npm run build.preview`, serve with `npx vite preview --port 4173` | `npm run build` then `node dist/main.js` |
+| Dependency audit | `npm audit --omit=dev --audit-level=high` | same |
+
+End-to-end check (what CI can't do): run the backend with `CLIENT_URL=http://localhost:4173` and the client preview on 4173 (`client/.env` has `PUBLIC_API_URL=http://localhost:3000`), open `/share/<id>` and the generated receive link in two tabs. The preview build runs the security-headers plugin, so it is the only local way to test the CSP. Details: [docs/development.md](docs/development.md).
+
+## How a transfer works (short version)
+
+1. Sender opens `/share/<roomId>`: emits `CreateRoom`, registers a join **code** (`CreateRoomCode`, 5-minute TTL, auto-rotated), mints a Dilithium signing key (persisted per room in `sessionStorage`) and a 32-byte **link secret**.
+2. Share link = `/receive/<roomId>?code=<code>&fp=<fingerprint>|fp-mode=numeric|alpha#k=<linkSecret>`. The `#k` fragment never reaches any server.
+3. Receiver validates the link (fails closed), moves `code`/`#k` from the URL into `sessionStorage`, emits `JoinRoom { roomId, code }`. Invalid/expired code → `JoinRejected`.
+4. Sender creates one WebRTC peer per receiver (offers addressed with `to`), then on Send: `RequestPublicRequestKey { encryptionTypes, nonce }`.
+5. Receiver generates KEM keypairs, replies `SendPublicRequestKey { keys, mac }` where `mac = HMAC(linkSecret, roomId‖nonce‖keys)`. Sender ignores bundles whose MAC fails.
+6. Sender cascade-encrypts (KEM keys combined via HKDF), signs `{roomId, keysDigest, payload}` with Dilithium, sends over the authenticated receiver's data channel (or the relay for text ≤ 1 MB).
+7. Receiver verifies signature against the pinned fingerprint + room + its own keys digest, decrypts, drops its private keys.
+
+Full detail: [docs/text-flow.md](docs/text-flow.md), [docs/file-flow.md](docs/file-flow.md), [docs/security-model.md](docs/security-model.md).
+
+## Security invariants — do not break
+
+These were established by a security audit; each has a test or was verified end-to-end. If a change must touch one, say so explicitly and update the tests and [docs/security-model.md](docs/security-model.md).
+
+1. **Never trust a client-supplied `roomId` on the server.** Relay handlers resolve the caller's own room and role via `requireSenderRoom` / `requireReceiverRoom` and emit only there. Sender-only: `SendRoom`, `RequestPublicRequestKey`, `SendStarted`, `SendAborted`, `WebRtcOffer`. Receiver-only: `SendPublicRequestKey`, `KeygenProgress`, `WebRtcAnswer`. (`gateway.spec.ts`)
+2. **Join requires a valid code.** Unadmitted sockets never enter the socket.io room channel; early receivers are parked in `pendingJoins`. (`gateway.spec.ts`)
+3. **Receiver keys must be MAC-authenticated** with the link's `#k` secret before the sender encrypts to them; the secret must stay in the URL fragment / `sessionStorage` and never be sent to the server. (`receiverAuth.test.ts`)
+4. **Every transfer is signed; there is no unsigned mode.** Receivers reject unsigned payloads (`downgrade`), payloads for another room (`wrong-room`) or another receiver's keys (`wrong-recipient`), and links without `fp`/`fp-mode`. (`payload.test.ts`)
+5. **Received files are saved as `application/octet-stream`**, never with the sender's MIME type (blob URLs inherit the app origin → XSS). File metadata goes through `validateFileMeta` before any allocation; chunks must match `expectedChunkLength`.
+6. **CSP: scripts run only with the per-request nonce** (`'strict-dynamic'`). Never add `'unsafe-eval'`, inline event-handler attributes, or un-nonced `<script>`; inline scripts must use `useServerData('nonce')`. New network origins go in `utils/securityHeaders.ts` (`connect-src`). (`securityHeaders.test.ts`)
+7. **Origins and client IPs:** backend accepts browser origins only from `CLIENT_URL` (HTTP CORS *and* WebSocket `allowRequest`); per-IP limits use `CLIENT_IP_HEADER` (`Fly-Client-IP` in prod) or the right-most `X-Forwarded-For` hop — never the left-most. (`abuse-control.service.spec.ts`)
+8. **Never log secrets or raw room ids** (room ids are join credentials; use `logId()` in the gateway). Never log plaintext, keys, codes or the link secret.
+9. **Private keys never leave the receiver** and are discarded after a successful decrypt; each Send requests fresh keys.
+
+## Conventions
+
+- **Style:** Prettier — 4 spaces, single quotes, semicolons, trailing commas, width 140. Comment only what needs explaining (the *why*), not what the code says.
+- **Shared contracts are duplicated by hand** and must change together: `SocketEventTypes` (client ↔ backend), `transportLimits` (client ↔ backend), socket payload shapes (gateway ↔ share/receive pages). Update `docs/room-lifecycle.md` when events change.
+- **Backend:** imports use the `src/...` path alias (jest maps it via `moduleNameMapper`). Gateway handlers call `abuseControl.consume(...)` first, then resolve room/role. Event-name rate limits live in `constants/abuse.ts`.
+- **Qwik client:** browser-only work goes in `useVisibleTask$`; non-serializable objects (sockets, keys, RTCPeerConnections, Files) go in stores via `noSerialize`; event handlers/closures passed across components are `$()`. Register socket listeners **before** emitting. Crypto libraries are only loaded through `utils/encryption/cryptoLazy.ts` (dynamic imports keep them out of SSR).
+- **Wire format changes** (`packForWire`/`unpackFromWire`, `receiverAuth` MAC input, `CreateRoomCode`/`JoinRoom` payloads) break interoperability between deployed backend and client — ship backend and client together and call it out.
+- **Tests:** add focused tests next to the code (`*.test.ts` client, `*.spec.ts` backend) for new behaviour; prefer real crypto (Dilithium runs fine under Vitest/Node).
+
+## Deployment
+
+- **Backend:** Fly.io app `sahe-file-share` (`https://sahe-file-share.fly.dev`), deployed by `.github/workflows/main_sfs-dev-api.yml` on pushes to `main` touching `backend/**`. Env in `backend/fly.toml`: `NODE_ENV=production`, `CLIENT_URL=https://safeshare.live`, `CLIENT_IP_HEADER=Fly-Client-IP`. In production an unset `CLIENT_URL` rejects all browser origins.
+- **Client:** production domain `https://safeshare.live`, server-rendered. **The hosting platform is unconfirmed:** the owner reports Vercel SSR, but `client/package.json` builds with the Cloudflare Pages adapter (`npm run deploy` → `wrangler pages deploy`), the Vercel Edge adapter was removed in commit `3d99b0d`, and the live site answers with `Server: cloudflare` and no `x-vercel-id`. Consequences: don't rely on `vercel.json` / `public/_headers` for SSR responses — security headers for HTML come from `routes/plugin@security-headers.ts`. Ask the owner before changing build/deploy config.
+- **CI:** `.github/workflows/ci.yml` runs audit, type-check, lint, tests and build for both packages on PRs and `main`. Actions are pinned to commit SHAs; Dependabot (`.github/dependabot.yml`) bumps npm deps and action SHAs weekly.
+
+## Gotchas (learned the hard way)
+
+- **PowerShell → Python/Node pipes mangle non-ASCII** (em dashes, `…`, `→` become `?`). When scripting edits on Windows, write the script to a UTF-8 file and run it, or use the editor tools; then grep the diff for stray `?`.
+- Files are stored LF in git and checked out CRLF on Windows; that's expected.
+- `vite dev` has no CSP and different timing; reproduce security/hydration issues with the **preview build**.
+- The first signature verification in a tab loads the Dilithium WASM (slow). Receiver data-channel frames are processed through an ordered queue for this reason — don't bypass it.
+- socket.io-client buffers emits while disconnected and replays them on reconnect; the sender disables Send while disconnected and both pages rebuild their room state on `socket.io.on('reconnect')`.
+- `prepareKeyGens` WASM keygens can't be interrupted; the abort signal only stops the wait.
+- `client/.vercel/output` is a stale local build artifact (June 2026, old Vercel adapter) — ignore it.
+- `README copy.md` is an old requirements scratchpad, not documentation.
+
+## Known gaps / backlog
+
+Tracked in `TODOS.md`; the security-relevant ones are in [docs/security-model.md#known-gaps](docs/security-model.md#known-gaps). Highlights: anyone holding the full link can still act as the receiver (a short authentication string between the two screens is the planned fix); the README's pre-send algorithm **self-test is not implemented**; signature algorithms in the cascade (SPHINCS+, Falcon, MAYO, …) sign with throwaway keys and add no confidentiality or authenticity; `style-src` still allows `'unsafe-inline'`; WebRTC reveals peers' IPs (no relay-only mode).
+
+## Documentation map
+
+- [docs/README.md](docs/README.md) — index of architecture docs
+- [docs/security-model.md](docs/security-model.md) — threat model, every security control, residual risks
+- [docs/development.md](docs/development.md) — setup, env vars, testing, local E2E, CI/deploy
+- [docs/room-lifecycle.md](docs/room-lifecycle.md) — server state and every socket event
+- [docs/text-flow.md](docs/text-flow.md), [docs/file-flow.md](docs/file-flow.md), [docs/transport.md](docs/transport.md), [docs/size-limits.md](docs/size-limits.md)
+- [docs/encryption-cascade.md](docs/encryption-cascade.md), [docs/signing-and-fingerprint.md](docs/signing-and-fingerprint.md)
