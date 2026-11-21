@@ -44,7 +44,7 @@ import {
     encryptionsThatRequireInput,
 } from '~/utils/encryption/handlePrepareEncription';
 import EncryptionFamiliesPanel from '~/components/encryption-families';
-import { MINUTE_MS } from '~/constants/time';
+import { keyExchangeTimeoutMs } from '~/constants/time';
 import {
     fingerprintBytesForPublicKey,
     fingerprintForPublicKey,
@@ -177,8 +177,11 @@ export default component$(() => {
         linkSecret.value = session.linkSecret;
         clockMs.value = Date.now();
         const socket = io(resolveSocketUrl(), {
-            reconnectionAttempts: 1,
+            // Bounded retries (~15 s with the default backoff): enough to ride
+            // out a server restart, without retrying forever.
+            reconnectionAttempts: 5,
         });
+        socket.io.on('reconnect_failed', () => notifyError('Lost connection to the server — reload the page to continue'));
         cleanup(() => {
             socket.emit(SocketEventTypes.LeaveRoom);
             socket.disconnect();
@@ -191,6 +194,15 @@ export default component$(() => {
         socket.on(SocketEventTypes.RoomState, (state: RoomStatePayload) => {
             receiverCount.value = state.receiverCount;
             participantCount.value = state.participantCount;
+        });
+
+        // While the server is unreachable nothing can be sent (the key
+        // exchange needs it), and emits would only be replayed into a room
+        // that no longer exists — so drop back to the waiting state.
+        socket.on('disconnect', () => {
+            peerStatus.value = 'waiting';
+            receiverCount.value = 0;
+            participantCount.value = 0;
         });
 
         const peers = new Map<string, SenderPeer>();
@@ -245,6 +257,18 @@ export default component$(() => {
         registerCode();
         socket.emit(SocketEventTypes.JoinRoom, { roomId: loc.params.roomId });
         socketStore.socket = noSerialize(socket);
+        // A reconnected socket has a new id and the server has already torn
+        // down the old room, so rebuild it; still-admitted receivers are
+        // re-announced by the server and get fresh peers.
+        socket.io.on('reconnect', () => {
+            peers.forEach((peer) => peer.close());
+            peers.clear();
+            socketStore.channel = null;
+            peerStatus.value = 'waiting';
+            socket.emit(SocketEventTypes.CreateRoom, body);
+            registerCode();
+            socket.emit(SocketEventTypes.JoinRoom, { roomId });
+        });
         const codeInterval = window.setInterval(() => {
             clockMs.value = Date.now();
             if (clockMs.value >= codeIssuedAt.value + ROOM_CODE_TTL_MS) registerCode();
@@ -282,6 +306,10 @@ export default component$(() => {
     const handleSendContentsSubmit$ = $(async ({ target }: QwikSubmitEvent) => {
         if (!(target instanceof HTMLFormElement) || !socketStore.socket) return;
         if (isEncrypting.value) return;
+        if (!socketStore.socket.connected) {
+            notifyError('Not connected to the server — reconnecting…');
+            return;
+        }
         const formData = new FormData(target);
         const data = Object.fromEntries(formData.entries()) as unknown as { encryptionDuration: string; text: string };
         const encryptionDuration = Number(data.encryptionDuration) as EncryptionDuration;
@@ -406,13 +434,9 @@ export default component$(() => {
             };
             socketStore.socket.on(SocketEventTypes.KeygenProgress, onKeygenProgress);
 
-            // Tier-aware ceiling. UltraHigh on a slow box can legitimately
-            // take >2 min between McEliece keygen and the SPHINCS+ signing
-            // cascade — the old fixed 2-minute budget was the actual cause
-            // of the "timeout error" users saw on UltraHigh. Floor at 3 min,
-            // give 5× the estimate as headroom for cold module loads
-            // (libsodium init on first use can add tens of seconds).
-            const prepareTimeoutMs = Math.max(3 * MINUTE_MS, transferEstimateMs * 5);
+            // Same tier-aware budget the receiver applies to its keygen
+            // (see keyExchangeTimeoutMs), so both sides give up together.
+            const prepareTimeoutMs = keyExchangeTimeoutMs(transferEstimateMs);
 
             // Combine the user-driven abort with the prepare timeout so either
             // can cancel the receiver-keygen wait.

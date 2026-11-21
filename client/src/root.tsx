@@ -4,7 +4,6 @@ import { QwikCityProvider, RouterOutlet, ServiceWorkerRegister } from '@builder.
 import { RouterHead } from './components/router-head/router-head';
 
 import './global.css';
-import FirebaseProvider from './components/providers/firebase-provider';
 
 export default component$(() => {
     /**
@@ -16,17 +15,15 @@ export default component$(() => {
 
     return (
         <QwikCityProvider>
-            <FirebaseProvider>
-                <head>
-                    <meta charSet="utf-8" />
-                    <link rel="manifest" href="/manifest.json" />
-                    <RouterHead />
-                    <ServiceWorkerRegister />
-                </head>
-                <body lang="en">
-                    <RouterOutlet />
-                </body>
-            </FirebaseProvider>
+            <head>
+                <meta charSet="utf-8" />
+                <link rel="manifest" href="/manifest.json" />
+                <RouterHead />
+                <ServiceWorkerRegister />
+            </head>
+            <body lang="en">
+                <RouterOutlet />
+            </body>
         </QwikCityProvider>
     );
 });

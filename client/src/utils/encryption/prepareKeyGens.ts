@@ -143,7 +143,16 @@ export const prepareKeygens = $(async function <Arr extends EncryptionTypesThatR
         )
     }
 
-    await Promise.allSettled(promises.map(p => p.keys))
+    await Promise.race([
+        Promise.allSettled(promises.map(p => p.keys)),
+        // The WASM keygens themselves can't be interrupted, but the caller
+        // stops waiting (and reports a failure) once the signal fires.
+        new Promise<never>((_, reject) => {
+            const onAbort = () => reject(new Error('Key generation timed out'));
+            if (signal.aborted) onAbort();
+            else signal.addEventListener('abort', onAbort, { once: true });
+        }),
+    ])
 
     const results = [];
     for (let i = 0; i < promises.length; i++) {

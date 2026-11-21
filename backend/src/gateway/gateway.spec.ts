@@ -44,7 +44,7 @@ function createHarness() {
         return socket;
     };
     const inChannel = (room: string, id: string) => channels.get(room)?.has(id) ?? false;
-    return { gateway, emitted, connect, inChannel };
+    return { gateway, emitted, connect, inChannel, sockets };
 }
 
 const CODE = 'a'.repeat(21);
@@ -91,6 +91,21 @@ describe('RoomGateway access control', () => {
         gateway.onJoinRoom('room-1', CODE, late);
 
         expect(inChannel('room-1', 'late')).toBe(false);
+    });
+
+    it('re-announces admitted receivers to a sender that reconnects with a new socket', () => {
+        const { gateway, emitted, connect, sockets } = createHarness();
+        const sender = connect('sender');
+        const receiver = connect('receiver');
+        gateway.onCreateRoom('room-1', false, sender);
+        gateway.onCreateCode('room-1', CODE, undefined as unknown as number, sender);
+        gateway.onJoinRoom('room-1', CODE, receiver);
+
+        sockets.delete('sender');
+        const reconnected = connect('sender-2');
+        gateway.onCreateRoom('room-1', false, reconnected);
+
+        expect(emitted).toContainEqual({ target: 'socket:sender-2', event: SocketEventTypes.UserConnected, payload: 'receiver' });
     });
 
     it('keeps relays inside the caller\'s own room and blocks receivers from sender-only events', () => {

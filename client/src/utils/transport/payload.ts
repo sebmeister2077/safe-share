@@ -3,6 +3,7 @@
 // WebSocket server, so the receiver only needs a single parsing path.
 
 import { getDilithium } from '~/utils/encryption/cryptoLazy';
+import { FILE_CHUNK_BYTES, FILE_MAX_BYTES, FILE_MAX_CIPHERTEXT_BYTES } from '~/constants/transportLimits';
 
 export type WirePayload = {
     encryptedData: Uint8Array;
@@ -392,6 +393,51 @@ export type FileMeta = {
     // the text path stores under `WirePayload.layers`.
     layers: Array<Record<string, unknown>>;
 };
+
+const MAX_FILE_NAME_LENGTH = 200;
+
+// Strips path separators and control characters so the sender cannot steer
+// where or under what odd name the browser saves the file.
+function sanitizeFileName(name: unknown): string {
+    const cleaned = String(typeof name === 'string' ? name : '')
+        // eslint-disable-next-line no-control-regex
+        .replace(/[\u0000-\u001f\u007f/\\:*?"<>|]/g, '_')
+        .replace(/^[.\s]+/, '')
+        .trim()
+        .slice(0, MAX_FILE_NAME_LENGTH);
+    return cleaned || 'download.bin';
+}
+
+// Validates sender-supplied metadata before any memory is allocated for the
+// transfer. The ciphertext size, chunk count and chunk size must agree so a
+// malicious sender cannot force huge allocations or overflow reassembly.
+export function validateFileMeta(raw: unknown): FileMeta | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const meta = raw as Partial<FileMeta>;
+    const { ciphertextBytes, totalChunks, plaintextBytes, ciphertextSha256, layers } = meta;
+    if (typeof ciphertextBytes !== 'number' || !Number.isSafeInteger(ciphertextBytes)) return null;
+    if (ciphertextBytes <= 0 || ciphertextBytes > FILE_MAX_CIPHERTEXT_BYTES) return null;
+    if (totalChunks !== Math.ceil(ciphertextBytes / FILE_CHUNK_BYTES)) return null;
+    if (typeof plaintextBytes !== 'number' || !Number.isSafeInteger(plaintextBytes)) return null;
+    if (plaintextBytes < 0 || plaintextBytes > FILE_MAX_BYTES) return null;
+    if (typeof ciphertextSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(ciphertextSha256)) return null;
+    if (!Array.isArray(layers)) return null;
+    return {
+        name: sanitizeFileName(meta.name),
+        mime: typeof meta.mime === 'string' ? meta.mime.slice(0, 100) : 'application/octet-stream',
+        plaintextBytes,
+        ciphertextBytes,
+        totalChunks,
+        ciphertextSha256,
+        layers,
+    };
+}
+
+// Every chunk is exactly FILE_CHUNK_BYTES except the last, which carries the remainder.
+export function expectedChunkLength(meta: Pick<FileMeta, 'ciphertextBytes' | 'totalChunks'>, index: number): number {
+    if (index < meta.totalChunks - 1) return FILE_CHUNK_BYTES;
+    return meta.ciphertextBytes - FILE_CHUNK_BYTES * (meta.totalChunks - 1);
+}
 
 type TextEnvelopeJson = { kind: 'text'; wire: string };
 type FileMetaEnvelopeJson = { kind: 'file-meta'; wire: string };

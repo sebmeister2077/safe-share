@@ -127,7 +127,7 @@ sequenceDiagram
 
 ## Tech stack
 
-- **Client:** [Qwik](https://qwik.dev/) + Qwik City, Vite, Tailwind CSS, `socket.io-client`. PQC libraries: `crystals-kyber-js`, `hpke-js` / `@hpke/core`, `ntru`, `mceliece`, `dilithium-crystals`, `superdilithium`, `falcon-crypto`, `sphincs`, `supersphincs`. Firebase (auth — planned).
+- **Client:** [Qwik](https://qwik.dev/) + Qwik City, Vite, Tailwind CSS, `socket.io-client`. PQC libraries: `crystals-kyber-js`, `hpke-js` / `@hpke/core`, `ntru`, `mceliece`, `dilithium-crystals`, `superdilithium`, `falcon-crypto`, `sphincs`, `supersphincs`. Firebase auth is planned but not yet a dependency.
 - **Server:** [NestJS](https://nestjs.com/) 11 with `@nestjs/websockets` + `@nestjs/platform-socket.io` (Socket.IO 4). Acts as the signaling/relay broker; rooms are kept in memory.
 
 ---
@@ -177,14 +177,6 @@ Client (`client/.env`):
 
 ```
 PUBLIC_API_URL=http://localhost:3000          # signaling server URL
-# Firebase (auth, planned)
-PUBLIC_FIREBASE_API_KEY=...
-PUBLIC_FIREBASE_APP_ID=...
-PUBLIC_FIREBASE_AUTH_DOMAIN=...
-PUBLIC_FIREBASE_PROJECT_ID=...
-PUBLIC_FIREBASE_STORAGE_BUCKET=...
-PUBLIC_FIREBASE_MESSAGING_SENDER_ID=...
-PUBLIC_FIREBASE_MEASUREMENT_ID=...
 ```
 
 Server (`backend/.env`):
@@ -192,7 +184,8 @@ Server (`backend/.env`):
 ```
 PORT=3000
 CLIENT_URL=http://localhost:5173             # allowed browser origin(s), comma-separated; required in production
-TRUST_PROXY=false                            # set true behind a reverse proxy to honour X-Forwarded-For for per-IP caps
+TRUST_PROXY=false                            # set true behind a single reverse proxy to use the right-most X-Forwarded-For entry for per-IP caps
+CLIENT_IP_HEADER=                            # header carrying the real client IP set by the edge proxy (e.g. Fly-Client-IP); takes precedence
 ```
 
 ---
@@ -213,7 +206,7 @@ TRUST_PROXY=false                            # set true behind a reverse proxy t
 - Signature vs. encryption roles are conflated (see [Cryptographic design](#cryptographic-design)).
 - No WebRTC transport yet (relay only).
 - File sending UI not built (text only so far).
-- Firebase is initialized but unused; no persistence (rooms are in-memory).
+- No persistence (rooms are in-memory).
 
 ---
 

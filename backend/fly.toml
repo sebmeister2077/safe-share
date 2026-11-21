@@ -13,6 +13,8 @@ primary_region = 'fra'
   PORT = "3000"
   # Browser origins allowed to call the API (comma-separated).
   CLIENT_URL = "https://safeshare.live"
+  # Real client address for per-IP abuse limits; set by Fly Proxy, not spoofable by clients.
+  CLIENT_IP_HEADER = "Fly-Client-IP"
 
 [http_service]
   internal_port = 3000

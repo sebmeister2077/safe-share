@@ -8,9 +8,15 @@ import Button from '~/components/button';
 import { SocketEventTypes } from '~/enums/SocketEventTypes';
 import { EncryptionTypes } from '~/enums/encryptionTypes';
 import { prepareKeygens } from '~/utils/encryption/prepareKeyGens';
-import { SECOND_MS } from '~/constants/time';
+import { keyExchangeTimeoutMs } from '~/constants/time';
 import { type EncryptionTypesThatRequireInputs } from '~/utils/encryption/handlePrepareEncription';
-import { keyBundlesDigest, macKeyBundles, readShareLinkSecret } from '~/utils/encryption/receiverAuth';
+import {
+    keyBundlesDigest,
+    macKeyBundles,
+    readShareLinkSecret,
+    recallReceiveLink,
+    rememberReceiveLink,
+} from '~/utils/encryption/receiverAuth';
 import {
     type FingerprintFormat,
     parseFingerprint,
@@ -19,6 +25,8 @@ import {
     unpackFromWire,
     unpackMetadataFromPayload,
     type FileMeta,
+    expectedChunkLength,
+    validateFileMeta,
 } from '~/utils/transport/payload';
 import { createReceiverPeer } from '~/utils/transport/webrtc';
 import FingerprintDisplay from '~/components/fingerprint/FingerprintDisplay';
@@ -109,9 +117,14 @@ export default component$(() => {
         //     read out face-to-face / over the phone.
         const fp = loc.url.searchParams.get('fp');
         const fpMode = loc.url.searchParams.get('fp-mode');
-        const joinCode = loc.url.searchParams.get('code');
         // The fragment never reaches the server, so read it from the browser.
-        const linkSecret = readShareLinkSecret(window.location.hash);
+        // After a reload the address bar no longer carries code/#k (see below),
+        // so fall back to what this tab remembered.
+        const urlCode = loc.url.searchParams.get('code');
+        const urlSecret = readShareLinkSecret(window.location.hash);
+        const remembered = urlCode || window.location.hash ? null : recallReceiveLink(roomId);
+        const joinCode = remembered ? remembered.code : urlCode;
+        const linkSecret = remembered ? remembered.linkSecret : urlSecret;
         const failLink = (message: string) => {
             linkProblem.value = message;
             status.value = 'link-invalid';
@@ -136,10 +149,18 @@ export default component$(() => {
             failLink('This link is incomplete — make sure you copied all of it, including the part after "#".');
             return;
         }
+        rememberReceiveLink(roomId, { code: joinCode, linkSecret });
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete('code');
+        cleanUrl.hash = '';
+        window.history.replaceState(window.history.state, '', cleanUrl.pathname + cleanUrl.search);
         const expectedContext = () => ({ roomId, keysDigest: keysDigest.value });
         const socket = io(resolveSocketUrl(), {
-            reconnectionAttempts: 1,
+            // Bounded retries (~15 s with the default backoff): enough to ride
+            // out a server restart, without retrying forever.
+            reconnectionAttempts: 5,
         });
+        socket.io.on('reconnect_failed', () => notifyError('Lost connection to the server — reload the page to continue'));
         cleanup(() => {
             socket.emit(SocketEventTypes.LeaveRoom);
             socket.disconnect();
@@ -154,6 +175,12 @@ export default component$(() => {
             // RoomState broadcast. Until then, assume the worst (no sender)
             // so we don't sit on "Connecting…" forever if RoomState is lost.
             if (status.value === 'connecting') status.value = 'sender-missing';
+        });
+
+        socket.on('disconnect', () => {
+            senderPresent.value = false;
+            participantCount.value = 0;
+            if (status.value === 'waiting-for-send' || status.value === 'sender-missing') status.value = 'connecting';
         });
 
         socket.on(SocketEventTypes.JoinRejected, () => {
@@ -214,6 +241,13 @@ export default component$(() => {
             pendingPayload.value = '';
             status.value = 'aborted';
         });
+
+        // Private keys are single-use: each Send requests a fresh keypair set,
+        // so discard them as soon as a transfer has been decrypted.
+        const dropReceiverKeys = () => {
+            receiverKeysStore.keys = null;
+            keysDigest.value = '';
+        };
 
         const handleIncoming = async (serialized: string) => {
             // OOB-code mode: if the receiver hasn't typed in the verification
@@ -298,6 +332,7 @@ export default component$(() => {
                 return;
             }
             receivedText.value = new TextDecoder().decode(decrypted);
+            dropReceiverKeys();
             verificationStatus.value = unpacked.verified ? 'verified' : 'unsigned';
             status.value = 'received';
             transferTimer.startedAt = 0;
@@ -376,7 +411,10 @@ export default component$(() => {
                 fileTransferStore.received = 0;
                 return;
             }
-            const blob = new Blob([decrypted as BlobPart], { type: meta.mime });
+            // Never use the sender-supplied MIME type: a blob URL inherits this
+            // origin, so an HTML/SVG file opened from it could run script here.
+            const blob = new Blob([decrypted as BlobPart], { type: 'application/octet-stream' });
+            dropReceiverKeys();
             // Revoke any previous URL before overwriting so the browser can
             // free the buffer behind it.
             if (receivedFileStore.url) URL.revokeObjectURL(receivedFileStore.url);
@@ -418,8 +456,8 @@ export default component$(() => {
                     status.value = 'rejected';
                     return;
                 }
-                const meta = unpackMetadataFromPayload<FileMeta>(unpacked.payload);
-                if (!meta || typeof meta.totalChunks !== 'number' || typeof meta.ciphertextBytes !== 'number') {
+                const meta = validateFileMeta(unpackMetadataFromPayload<FileMeta>(unpacked.payload));
+                if (!meta) {
                     notifyError('File metadata malformed');
                     status.value = 'rejected';
                     return;
@@ -456,15 +494,22 @@ export default component$(() => {
             const view = new DataView(buffer);
             const index = view.getUint32(0, true);
             if (index >= meta.totalChunks || chunks[index]) return;
+            if (buffer.byteLength - 4 !== expectedChunkLength(meta, index)) return;
             chunks[index] = new Uint8Array(buffer, 4);
             fileTransferStore.received += 1;
         };
 
+        // Frames are processed strictly in arrival order: verifying the signed
+        // file-meta is async (and slow on a cold Dilithium load), and chunks
+        // that overtook it used to be dropped, corrupting the transfer.
+        let frameQueue: Promise<void> = Promise.resolve();
+        const enqueueFrame = (work: () => Promise<void> | void) => {
+            frameQueue = frameQueue.then(work).catch((err) => console.error('[receive] frame handling failed', err));
+        };
+
         createReceiverPeer(socket, roomId, {
-            onJson: (raw) => {
-                handleEnvelope(raw);
-            },
-            onBinary: handleBinary,
+            onJson: (raw) => enqueueFrame(() => handleEnvelope(raw)),
+            onBinary: (buffer) => enqueueFrame(() => handleBinary(buffer)),
         });
 
         socket.on(
@@ -472,41 +517,60 @@ export default component$(() => {
             async ({ encryptionTypes, nonce }: { encryptionTypes: EncryptionTypesThatRequireInputs[]; nonce: string }) => {
                 if (!Array.isArray(encryptionTypes) || typeof nonce !== 'string' || !nonce) return;
                 status.value = 'preparing-keys';
-                const result = await prepareKeygens(AbortSignal.timeout(60 * SECOND_MS), encryptionTypes, (event) => {
-                    // Forward keygen progress to the sender so its progress
-                    // bar can move while we're chewing through McEliece.
-                    socket.emit(SocketEventTypes.KeygenProgress, event);
-                });
-                const privateKeys: Record<number, unknown> = {};
-                for (const entry of result) {
-                    privateKeys[entry.type] = (entry.keys as { privateKey: unknown })?.privateKey;
-                }
-                receiverKeysStore.keys = noSerialize(privateKeys);
+                try {
+                    const result = await prepareKeygens(
+                        AbortSignal.timeout(keyExchangeTimeoutMs(transferTimer.estimatedMs)),
+                        encryptionTypes,
+                        (event) => {
+                            // Forward keygen progress to the sender so its progress
+                            // bar can move while we're chewing through McEliece.
+                            socket.emit(SocketEventTypes.KeygenProgress, event);
+                        },
+                    );
+                    const privateKeys: Record<number, unknown> = {};
+                    for (const entry of result) {
+                        privateKeys[entry.type] = (entry.keys as { privateKey: unknown })?.privateKey;
+                    }
+                    receiverKeysStore.keys = noSerialize(privateKeys);
 
-                const publicKeys = await Promise.all(
-                    result.map(async (entry) => {
-                        if (entry.type === EncryptionTypes.hpkeJs) {
-                            const suite = await getHpkeSuite();
-                            const serialized = await suite.kem.serializePublicKey(entry.keys.publicKey as CryptoKey);
-                            return { type: entry.type, publicKey: new Uint8Array(serialized) };
-                        }
-                        return { type: entry.type, publicKey: (entry.keys as { publicKey: Uint8Array }).publicKey };
-                    }),
-                );
-                // The MAC (keyed by the link's #fragment secret) proves to the
-                // sender that these keys come from someone holding the link.
-                const mac = await macKeyBundles(linkSecret, roomId, nonce, publicKeys);
-                keysDigest.value = await keyBundlesDigest(publicKeys);
-                socket.emit(SocketEventTypes.SendPublicRequestKey, { keys: publicKeys, mac });
-                // Public keys are out the door — sit and wait for the sender
-                // to finish encrypting.
-                status.value = 'waiting-for-send';
+                    const publicKeys = await Promise.all(
+                        result.map(async (entry) => {
+                            if (entry.type === EncryptionTypes.hpkeJs) {
+                                const suite = await getHpkeSuite();
+                                const serialized = await suite.kem.serializePublicKey(entry.keys.publicKey as CryptoKey);
+                                return { type: entry.type, publicKey: new Uint8Array(serialized) };
+                            }
+                            return { type: entry.type, publicKey: (entry.keys as { publicKey: Uint8Array }).publicKey };
+                        }),
+                    );
+                    // The MAC (keyed by the link's #fragment secret) proves to the
+                    // sender that these keys come from someone holding the link.
+                    const mac = await macKeyBundles(linkSecret, roomId, nonce, publicKeys);
+                    keysDigest.value = await keyBundlesDigest(publicKeys);
+                    socket.emit(SocketEventTypes.SendPublicRequestKey, { keys: publicKeys, mac });
+                    // Public keys are out the door — sit and wait for the sender
+                    // to finish encrypting.
+                    status.value = 'waiting-for-send';
+                } catch (err) {
+                    console.error('[keygen] failed', err);
+                    receiverKeysStore.keys = null;
+                    keysDigest.value = '';
+                    notifyError(`Could not generate decryption keys: ${err instanceof Error ? err.message : 'unknown error'}`);
+                    transferTimer.startedAt = 0;
+                    status.value = senderPresent.value ? 'waiting-for-send' : 'sender-missing';
+                }
             },
         );
         socket.on(SocketEventTypes.SendRoom, (data: string) => handleIncoming(data));
 
         // Listeners are all wired up — safe to join now.
         socket.emit(SocketEventTypes.JoinRoom, { roomId: loc.params.roomId, code: joinCode });
+        // After a reconnect the server sees a brand-new socket: present the
+        // code again (rejected with a clear message if it expired meanwhile).
+        socket.io.on('reconnect', () => {
+            if (status.value === 'link-invalid') return;
+            socket.emit(SocketEventTypes.JoinRoom, { roomId, code: joinCode });
+        });
         socketStore.socket = noSerialize(socket);
         incomingRef.handle = noSerialize(handleIncoming);
 

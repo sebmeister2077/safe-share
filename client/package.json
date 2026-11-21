@@ -20,7 +20,8 @@
     "preview": "qwik build preview && vite preview --open",
     "serve": "wrangler pages dev ./dist --compatibility-flags=nodejs_als",
     "start": "vite --open --mode ssr",
-    "qwik": "qwik"
+    "qwik": "qwik",
+    "test": "vitest run"
   },
   "dependencies": {
     "@hpke/core": "^1.9.0",
@@ -30,10 +31,8 @@
     "crystals-kyber-js": "^0.3.1",
     "dilithium-crystals": "^1.0.6",
     "falcon-crypto": "^1.0.6",
-    "firebase": "^12.14.0",
     "hpke-js": "^1.2.3",
     "mceliece": "^5.0.4",
-    "moment": "^2.29.4",
     "nanoid": "^5.0.1",
     "ntru": "^4.0.4",
     "qrcode": "^1.5.4",
@@ -63,6 +62,7 @@
     "undici": "^7.0.0",
     "vite": "^5.4.20",
     "vite-tsconfig-paths": "^4.2.0",
+    "vitest": "^2.1.9",
     "wrangler": "^3.0.0"
   }
 }

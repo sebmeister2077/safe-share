@@ -98,6 +98,7 @@ createReceiverPeer(socket, roomId, {
 - `kind: 'text'` → existing `handleIncoming` path.
 - `kind: 'file-meta'`:
   - `unpackFromWire(wire, expectedFingerprintBytes)` verifies signature + fingerprint, exactly like text.
+  - `validateFileMeta` (in [`payload.ts`](../client/src/utils/transport/payload.ts)) rejects metadata whose `ciphertextBytes` exceeds `FILE_MAX_CIPHERTEXT_BYTES` (2 × `FILE_MAX_BYTES`), whose `totalChunks` doesn't equal `ceil(ciphertextBytes / FILE_CHUNK_BYTES)`, or whose digest/sizes are malformed, and sanitizes `name` (no path separators or control characters).
   - Allocate `chunks: Uint8Array[](totalChunks)` and store `meta`.
   - Flip `status.value = 'receiving-file'`.
 - `kind: 'file-end'`:
@@ -107,7 +108,8 @@ createReceiverPeer(socket, roomId, {
 ### `handleBinary`
 
 - First 4 bytes (LE uint32) → chunk index.
-- Reject if no `meta` is present (chunk before meta) or index out of range or already filled.
+- Reject if no `meta` is present, the index is out of range or already filled, or the chunk isn't exactly `expectedChunkLength(meta, index)` bytes (full chunks except a remainder-sized last one).
+- All data-channel frames (JSON envelopes and binary chunks) go through one ordered queue, so chunks can't overtake the async signature check on `file-meta` and get dropped.
 - Store `chunks[index] = new Uint8Array(buffer, 4)` and increment `received`.
 - The progress bar reads `received / totalChunks`.
 
@@ -118,7 +120,8 @@ createReceiverPeer(socket, roomId, {
 3. **Drop chunk references** — the array can be 100 MB; GC needs the references to be cleared.
 4. `digest = sha256Hex(ciphertext)`. If `digest !== meta.ciphertextSha256` → status `'rejected'`, no Blob is created.
 5. `dencryptMultipleData(ciphertext, decryptOptions)` reverses the cascade using the receiver-side private keys (same path as text).
-6. `Blob([decrypted], { type: meta.mime })` → `URL.createObjectURL(blob)` → render a `<a download={meta.name}>Save</a>` anchor styled as a primary button.
+6. `Blob([decrypted], { type: 'application/octet-stream' })` → `URL.createObjectURL(blob)` → render a `<a download={meta.name}>Save</a>` anchor styled as a primary button. The sender's `mime` is only displayed, never used for the Blob: a blob URL inherits the app's origin, so an HTML/SVG file opened from it could otherwise run script in the page.
+7. The receiver's private keys are discarded after decryption; every Send requests a fresh set.
 
 ## Memory profile
 

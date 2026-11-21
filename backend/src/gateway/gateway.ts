@@ -229,6 +229,9 @@ export class RoomGateway implements OnModuleInit, OnModuleDestroy {
             lastActivityAt: now,
         });
         this.abuseControl.noteRoomCreated(creatorIp);
+        // A sender that reloaded or reconnected must rebuild its WebRTC peers
+        // for receivers that were already admitted.
+        existingReceiverIds.forEach((id) => client.emit(SocketEventTypes.UserConnected, id));
         this.broadcastRoomState(roomId);
     }
     // Every relay below routes to the caller's *own* room (never a

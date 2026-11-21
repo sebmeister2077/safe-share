@@ -104,43 +104,52 @@ export type ReceiverHandlers = {
 };
 
 // Receiver side: answers the sender's offer and surfaces incoming messages.
-// The caller picks the demux: JSON envelopes vs binary chunk frames.
-export function createReceiverPeer(socket: Socket, roomId: string, handlers: ReceiverHandlers): RTCPeerConnection {
-    const pc = new RTCPeerConnection(RTC_CONFIG);
+// The caller picks the demux: JSON envelopes vs binary chunk frames. Every new
+// offer (sender reload or reconnect) gets a fresh connection, because an
+// established RTCPeerConnection cannot be re-pointed at a different peer.
+export function createReceiverPeer(socket: Socket, roomId: string, handlers: ReceiverHandlers): { close: () => void } {
+    let pc: RTCPeerConnection | null = null;
 
-    pc.addEventListener('datachannel', (event) => {
-        const channel = event.channel;
-        configureChannel(channel);
-        channel.addEventListener('message', (ev) => {
-            if (typeof ev.data === 'string') {
-                handlers.onJson(ev.data);
-                return;
-            }
-            if (ev.data instanceof ArrayBuffer) {
-                handlers.onBinary(ev.data);
+    const build = () => {
+        const next = new RTCPeerConnection(RTC_CONFIG);
+        next.addEventListener('datachannel', (event) => {
+            const channel = event.channel;
+            configureChannel(channel);
+            channel.addEventListener('message', (ev) => {
+                if (typeof ev.data === 'string') {
+                    handlers.onJson(ev.data);
+                    return;
+                }
+                if (ev.data instanceof ArrayBuffer) {
+                    handlers.onBinary(ev.data);
+                }
+            });
+        });
+        next.addEventListener('icecandidate', (event) => {
+            if (event.candidate) {
+                socket.emit(SocketEventTypes.WebRtcIceCandidate, { roomId, candidate: event.candidate.toJSON() });
             }
         });
-    });
-
-    pc.addEventListener('icecandidate', (event) => {
-        if (event.candidate) {
-            socket.emit(SocketEventTypes.WebRtcIceCandidate, { roomId, candidate: event.candidate.toJSON() });
-        }
-    });
+        return next;
+    };
 
     socket.on(SocketEventTypes.WebRtcOffer, async ({ offer }: { offer: RTCSessionDescriptionInit }) => {
-        await pc.setRemoteDescription(offer);
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
+        pc?.close();
+        const current = build();
+        pc = current;
+        await current.setRemoteDescription(offer);
+        const answer = await current.createAnswer();
+        if (pc !== current) return;
+        await current.setLocalDescription(answer);
         socket.emit(SocketEventTypes.WebRtcAnswer, { roomId, answer });
     });
     socket.on(SocketEventTypes.WebRtcIceCandidate, async ({ candidate }: { candidate: RTCIceCandidateInit }) => {
         try {
-            await pc.addIceCandidate(candidate);
+            await pc?.addIceCandidate(candidate);
         } catch {
             /* candidate may arrive before remote description; ignored */
         }
     });
 
-    return pc;
+    return { close: () => pc?.close() };
 }

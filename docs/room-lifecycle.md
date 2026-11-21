@@ -59,6 +59,8 @@ There is no persistence. Restart the server and every room is gone — appropria
 1. If the disconnecting socket is a *receiver* in any rooms → remove it from `receiverIds` and broadcast `RoomState` so the sender's UI updates. Emit `UserDisconnected { role: 'receiver' }` so the sender's WebRTC code can close the data channel.
 2. If the disconnecting socket is a *sender* → emit `UserDisconnected { role: 'sender' }` to the room and emit `LeaveRoom` to all receivers (forces them out of the socket.io channel; their UI flips to `'sender-missing'`). The room is removed from `activeRooms`.
 
+Both clients use bounded socket.io reconnection (5 attempts). After a reconnect the sender re-emits `CreateRoom`/`CreateRoomCode`/`JoinRoom`; `CreateRoom` adopts receivers still in the channel and re-sends `UserConnected` for each so the sender rebuilds their WebRTC peers. A reconnected receiver re-sends `JoinRoom` with its code (rejected if the code expired meanwhile). While disconnected, the sender's Send button is disabled.
+
 A page refresh on the sender side is treated like a fresh connection — the new socket has a different `socket.id`, so the old room (with the dead `senderId`) is evicted by `CreateRoom`'s ghost-cleanup. The Dilithium signing key survives the refresh via `sessionStorage`, so the fingerprint in the URL stays valid.
 
 ## Room-state UI
@@ -132,4 +134,4 @@ All room destruction — disconnect, `CreateRoom` ghost-evict, sweeper — funne
 
 ### IP attribution
 
-`AbuseControlService.ipOf(socket)` returns `socket.handshake.address` by default. When the relay is deployed behind a trusted reverse proxy (IIS, nginx) set `TRUST_PROXY=true` in the backend env to honour the first hop of `X-Forwarded-For`. Without that flag the header is ignored to prevent header-spoofed cap evasion.
+`AbuseControlService.ipOf(socket)` returns `socket.handshake.address` by default — which, behind a proxy, is the proxy's address for every client. Set `CLIENT_IP_HEADER` to a header the edge proxy writes and clients cannot inject (production sets `Fly-Client-IP` in `fly.toml`). Alternatively, behind a single trusted reverse proxy (IIS, nginx) set `TRUST_PROXY=true` to use the **right-most** `X-Forwarded-For` entry, the one that proxy appended; entries to its left are client-controlled and ignored to prevent header-spoofed cap evasion.

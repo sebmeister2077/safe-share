@@ -148,3 +148,28 @@ export function saveShareSession(roomId: string, session: ShareSession): void {
         /* quota or private mode — session stays in memory only */
     }
 }
+
+// Receiver side: the join code and link secret are moved out of the address
+// bar (so they don't linger in history, sync or screenshots) into this tab's
+// sessionStorage, which keeps a reload working.
+export type ReceiveLink = { code: string; linkSecret: string };
+
+const RECEIVE_LINK_PREFIX = 'safe-file-share:receive-link:';
+
+export function rememberReceiveLink(roomId: string, link: ReceiveLink): void {
+    try {
+        sessionStorage.setItem(RECEIVE_LINK_PREFIX + roomId, JSON.stringify(link));
+    } catch {
+        /* private mode — a reload will need the original link */
+    }
+}
+
+export function recallReceiveLink(roomId: string): ReceiveLink | null {
+    try {
+        const parsed = JSON.parse(sessionStorage.getItem(RECEIVE_LINK_PREFIX + roomId) ?? 'null') as Partial<ReceiveLink> | null;
+        if (parsed && typeof parsed.code === 'string' && typeof parsed.linkSecret === 'string') return parsed as ReceiveLink;
+    } catch {
+        /* corrupt entry — treat as absent */
+    }
+    return null;
+}

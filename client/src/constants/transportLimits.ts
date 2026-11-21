@@ -19,6 +19,10 @@ export const RELAY_WIRE_MAX_BYTES = 3 * 1024 * 1024;
 
 // File transfer (WebRTC data-channel only).
 export const FILE_MAX_BYTES = 100 * 1024 * 1024;
+// Upper bound for the cascade ciphertext of a file. Layers add headers and
+// attached signatures (worst tier ≈1.5× plaintext); anything larger is
+// rejected before the receiver allocates memory for it.
+export const FILE_MAX_CIPHERTEXT_BYTES = FILE_MAX_BYTES * 2;
 // 64 KB stays under the 256 KB per-message ceiling some browsers apply on
 // SCTP and avoids fragmentation jitter on slower links.
 export const FILE_CHUNK_BYTES = 64 * 1024;

@@ -41,6 +41,12 @@ export class AbuseControlService implements OnModuleDestroy {
 
     /** Honour a forwarded-for header only when explicitly trusted (reverse proxy). */
     private readonly trustProxy = process.env.TRUST_PROXY === 'true';
+    /**
+     * Header the edge proxy sets to the real client address and that clients
+     * cannot inject (e.g. `Fly-Client-IP` on Fly.io). Takes precedence over
+     * TRUST_PROXY. Without it, every client behind the proxy shares one IP.
+     */
+    private readonly clientIpHeader = (process.env.CLIENT_IP_HEADER ?? '').trim().toLowerCase();
 
     onModuleDestroy(): void {
         this.perIpConnections.clear();
@@ -144,10 +150,17 @@ export class AbuseControlService implements OnModuleDestroy {
     // --- ip resolution -----------------------------------------------------------
 
     ipOf(socket: Socket): string {
+        if (this.clientIpHeader) {
+            const value = socket.handshake.headers[this.clientIpHeader];
+            if (typeof value === 'string' && value.trim().length > 0) return value.trim();
+        }
         if (this.trustProxy) {
             const xff = socket.handshake.headers['x-forwarded-for'];
             if (typeof xff === 'string' && xff.length > 0) {
-                return xff.split(',')[0].trim();
+                // Only the right-most entry was written by the trusted proxy;
+                // anything to its left is client-controlled and spoofable.
+                const hops = xff.split(',').map((h) => h.trim()).filter(Boolean);
+                if (hops.length > 0) return hops[hops.length - 1];
             }
         }
         return socket.handshake.address || 'unknown';
