@@ -27,7 +27,7 @@
     "@hpke/core": "^1.9.0",
     "@oqs/liboqs-js": "^0.15.1",
     "@types/qrcode": "^1.5.6",
-    "@types/toastr": "^2.1.41",
+    "@types/toastr": "^2.1.44",
     "crystals-kyber-js": "^0.3.1",
     "dilithium-crystals": "^1.0.6",
     "falcon-crypto": "^1.0.6",
