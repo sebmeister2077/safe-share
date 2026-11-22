@@ -16,7 +16,8 @@ import { EncryptionTypes, getTextForEncriptionType } from '~/enums/encryptionTyp
 import styles from './styles.css?inline';
 import { SocketEventTypes } from '~/enums/SocketEventTypes';
 import { type EncryptDataInput, encryptMultipleTimes } from '~/utils/encryption/encryptData';
-import { getDilithium, getHpkeSuite } from '~/utils/encryption/cryptoLazy';
+import { getHpkeSuite } from '~/utils/encryption/cryptoLazy';
+import { generateSignerKey, type SignerKey } from '~/utils/encryption/signatures';
 import { CreateRoomDto } from '~/models/Room';
 import {
     loadOrCreateShareSession,
@@ -35,6 +36,9 @@ import {
     formatDurationMs,
     algorithmSenderCostMs,
     receiverKeygenCostMs,
+    authenticationDurationsList,
+    getAuthenticationTypesForDuration,
+    signingCostMs,
 } from '~/enums/encryptionDuration';
 import TextAreaInput from '~/components/inputs/TextAreaInput';
 import {
@@ -45,19 +49,19 @@ import {
 import EncryptionFamiliesPanel from '~/components/encryption-families';
 import { keyExchangeTimeoutMs } from '~/constants/time';
 import {
-    fingerprintBytesForPublicKey,
-    fingerprintForPublicKey,
+    fingerprintBytesForIdentity,
+    fingerprintForIdentity,
     type FingerprintFormat,
     formatFingerprint,
-    loadSigningKeys,
+    loadSignerKeyCache,
     packForWire,
     packTextEnvelope,
     packFileMetaEnvelope,
     packFileEndEnvelope,
     packMetadataAsPayload,
     sha256Hex,
-    saveSigningKeys,
-    type SignerKeys,
+    saveSignerKeyCache,
+    type SigningIdentity,
 } from '~/utils/transport/payload';
 import { createSenderPeer, type SenderPeer, waitForDrain } from '~/utils/transport/webrtc';
 import FingerprintDisplay from '~/components/fingerprint/FingerprintDisplay';
@@ -111,11 +115,18 @@ export default component$(() => {
         channel: null,
         peers: null,
     });
-    // Sender's signing identity. Generated on mount so it's ready by the time
-    // the user copies the URL or sends the payload. The fingerprint travels in
-    // the room URL out of band — that's what upgrades the signature from a
-    // self-signed rubber stamp to actual MITM defence.
-    const signerStore = useStore<{ keys: NoSerialize<SignerKeys> | null }>({ keys: null });
+    // Sender's signing identity: one keypair per scheme in the chosen
+    // authentication tier. Generated on mount so it's ready by the time the
+    // user copies the URL or sends the payload. The fingerprint (over every
+    // signer's public key) travels in the room URL out of band — that's what
+    // upgrades the signatures from a self-signed rubber stamp to actual MITM
+    // defence.
+    const signerStore = useStore<{ keys: NoSerialize<SigningIdentity> | null }>({ keys: null });
+    const authDuration = useSignal<EncryptionDuration>(EncryptionDuration.Fast);
+    const identityBusy = useSignal<boolean>(false);
+    // Bumped per identity rebuild so a slow keygen for an old selection can't
+    // overwrite a newer one.
+    const identityRequest = useSignal<number>(0);
     const fingerprint = useSignal<string>('');
     // Raw 16-byte fingerprint, kept alongside the URL-safe form so the
     // FingerprintDisplay can render the same value as digits or Crockford
@@ -162,6 +173,45 @@ export default component$(() => {
         startedAt: 0,
         estimatedMs: 0,
         nowMs: 0,
+    });
+
+    // (Re)builds the signing identity for an authentication tier. Keys are
+    // cached per scheme in sessionStorage, so a reload or switching back to an
+    // earlier tier restores the same fingerprint instead of minting a new one.
+    const applyAuthDuration$ = $(async (tier: EncryptionDuration) => {
+        const request = ++identityRequest.value;
+        authDuration.value = tier;
+        identityBusy.value = true;
+        signerStore.keys = null;
+        fingerprint.value = '';
+        fingerprintBytesStore.bytes = null;
+        try {
+            const cached = loadSignerKeyCache(roomId).keys;
+            const identity: SigningIdentity = [];
+            const generated: SignerKey[] = [];
+            for (const type of getAuthenticationTypesForDuration(tier)) {
+                let key = cached.find((k) => k.type === type) ?? generated.find((k) => k.type === type);
+                if (!key) {
+                    key = await generateSignerKey(type);
+                    generated.push(key);
+                }
+                identity.push(key);
+            }
+            // Re-read before saving so keys minted by an overlapping rebuild are kept.
+            const latest = loadSignerKeyCache(roomId);
+            const keys = [...latest.keys, ...generated.filter((g) => !latest.keys.some((k) => k.type === g.type))];
+            const isCurrent = request === identityRequest.value;
+            saveSignerKeyCache(roomId, { tier: isCurrent ? tier : latest.tier, keys });
+            if (!isCurrent) return;
+            signerStore.keys = noSerialize(identity);
+            fingerprint.value = await fingerprintForIdentity(identity);
+            fingerprintBytesStore.bytes = noSerialize(await fingerprintBytesForIdentity(identity));
+        } catch (err) {
+            console.error('[identity] signing key generation failed', err);
+            if (request === identityRequest.value) notifyError('Could not generate the signing keys — reload the page');
+        } finally {
+            if (request === identityRequest.value) identityBusy.value = false;
+        }
     });
 
     useVisibleTask$(({ track, cleanup }) => {
@@ -270,25 +320,11 @@ export default component$(() => {
         }, 1000);
         cleanup(() => window.clearInterval(codeInterval));
 
-        // Eagerly generate the Dilithium signing keypair (~3 s) so the user
-        // isn't waiting on it when they click Send. We persist it per-room in
-        // sessionStorage so a reload doesn't mint a new fingerprint and
-        // invalidate URLs the user already shared.
-        (async () => {
-            const cached = loadSigningKeys(roomId);
-            if (cached) {
-                signerStore.keys = noSerialize(cached);
-                fingerprint.value = await fingerprintForPublicKey(cached.publicKey);
-                fingerprintBytesStore.bytes = noSerialize(await fingerprintBytesForPublicKey(cached.publicKey));
-                return;
-            }
-            const dilithium = await getDilithium();
-            const keys = (await dilithium.keyPair()) as SignerKeys;
-            signerStore.keys = noSerialize(keys);
-            fingerprint.value = await fingerprintForPublicKey(keys.publicKey);
-            fingerprintBytesStore.bytes = noSerialize(await fingerprintBytesForPublicKey(keys.publicKey));
-            saveSigningKeys(roomId, keys);
-        })();
+        // Eagerly generate the signing keypairs (Dilithium takes ~3 s) so the
+        // user isn't waiting on them when they click Send. The tier and keys
+        // persist per room in sessionStorage so a reload doesn't mint a new
+        // fingerprint and invalidate URLs the user already shared.
+        applyAuthDuration$(loadSignerKeyCache(roomId).tier ?? EncryptionDuration.Fast);
 
         // 250 ms tick that drives elapsed/remaining text in the timer card.
         // Only writes while a transfer is active so idle state stays cheap.
@@ -315,6 +351,12 @@ export default component$(() => {
         }
         if (participantCount.value >= CROWDED_ROOM_PARTICIPANTS && participantCount.value > crowdAcknowledgedAt.value) {
             notifyError('Review the warning about extra people in the room before sending');
+            return;
+        }
+        // Captured now so the identity can't change under an in-flight send.
+        const signer = signerStore.keys;
+        if (!signer || identityBusy.value) {
+            notifyError('Signing keys are not ready yet');
             return;
         }
 
@@ -371,7 +413,9 @@ export default component$(() => {
         const orderedEncryptionTypes = getCascadingEncryptionTypesForDuration(encryptionDuration);
         const prepCost = receiverKeygenCostMs[encryptionDuration];
         const stepCosts = orderedEncryptionTypes.map((t) => algorithmSenderCostMs[t]);
-        const signingCost = 60;
+        // Text signs one envelope; a file signs file-meta and file-end.
+        const signedFrames = isFileTransfer ? 2 : 1;
+        const signingCost = signingCostMs(authDuration.value, signedFrames);
         const sendingCost = 50;
         const totalCost = prepCost + stepCosts.reduce((a, b) => a + b, 0) + signingCost + sendingCost;
         const toPct = (acc: number) => Math.min(99, (acc / totalCost) * 99);
@@ -393,7 +437,7 @@ export default component$(() => {
         // Kick off the live timer and tell receivers we just hit Send so they
         // can show the same countdown.
         const messageBytes = plaintextSize;
-        const transferEstimateMs = estimateEncryptionDurationMs(encryptionDuration, messageBytes);
+        const transferEstimateMs = estimateEncryptionDurationMs(encryptionDuration, messageBytes, authDuration.value, signedFrames);
         transferTimer.startedAt = Date.now();
         transferTimer.nowMs = transferTimer.startedAt;
         transferTimer.estimatedMs = transferEstimateMs;
@@ -474,13 +518,11 @@ export default component$(() => {
             const optsBuildStart = performance.now();
             const encryptionOptions = await Promise.all(
                 orderedEncryptionTypes.map(async (type) => {
-                    if (!encryptionsThatRequireInput.includes(type as any)) {
-                        return { type } as EncryptDataInput;
-                    }
                     const input = publicKeyBundles.find((bundle) => bundle.type === type);
                     if (!input) throw new Error('Public key was not found while encrypting');
                     let recipientPublicKey: CryptoKey | Uint8Array | null = null;
-                    switch (type) {
+                    // Widened so the disabled HPKE path stays ready to re-enable.
+                    switch (type as EncryptionTypes) {
                         case EncryptionTypes.hpkeJs: {
                             const t0 = performance.now();
                             const suite = await getHpkeSuite();
@@ -528,12 +570,15 @@ export default component$(() => {
             }
 
             progress.phase = 'Signing payload';
-            progress.detail = 'Dilithium signature';
-            const signer = signerStore.keys;
-            if (!signer) {
-                notifyError('Signing keypair is not ready yet');
-                return;
-            }
+            progress.detail = signer.map((k) => getTextForEncriptionType(k.type)).join(' + ');
+            // Advances the bar per signature (SPHINCS+ alone can take ~14 s)
+            // without ever moving it backwards, e.g. for file-end after the chunks.
+            const signBase = cumulative;
+            const onSign = (type: EncryptionTypes, index: number, total: number) => {
+                const done = signer.slice(0, index).reduce((sum, k) => sum + algorithmSenderCostMs[k.type], 0);
+                progress.pct = Math.max(progress.pct, toPct(signBase + done));
+                progress.detail = `${getTextForEncriptionType(type)} signature (${index + 1} of ${total})`;
+            };
 
             // Only the receiver whose keys authenticated may get the payload
             // over its peer connection; everyone else is left to the relay,
@@ -570,7 +615,7 @@ export default component$(() => {
                     ciphertextSha256,
                     layers: result.otherReturned as unknown as Array<Record<string, unknown>>,
                 };
-                const metaWire = await packForWire(packMetadataAsPayload(meta), signer, wireContext);
+                const metaWire = await packForWire(packMetadataAsPayload(meta), signer, wireContext, onSign);
                 channel.send(packFileMetaEnvelope(metaWire));
 
                 progress.phase = 'Sending file';
@@ -587,7 +632,8 @@ export default component$(() => {
                     progress.pct = Math.min(99, ((i + 1) / totalChunks) * 99);
                     progress.detail = `${formatBytes(end)} / ${formatBytes(ciphertext.byteLength)}`;
                 }
-                const endWire = await packForWire(packMetadataAsPayload({ ciphertextSha256, totalChunks }), signer, wireContext);
+                progress.phase = 'Signing file end';
+                const endWire = await packForWire(packMetadataAsPayload({ ciphertextSha256, totalChunks }), signer, wireContext, onSign);
                 channel.send(packFileEndEnvelope(endWire));
                 cumulative += signingCost;
                 cumulative += sendingCost;
@@ -603,6 +649,7 @@ export default component$(() => {
                     },
                     signer,
                     wireContext,
+                    onSign,
                 );
                 cumulative += signingCost;
                 progress.pct = toPct(cumulative);
@@ -715,7 +762,10 @@ export default component$(() => {
         (shareMode.value === 'file' && (!fileSelected || !channelOpen));
 
     const contentBytes = shareMode.value === 'file' ? fileMeta.size : new TextEncoder().encode(messageText.value || '').length;
-    const estimatedMs = estimateEncryptionDurationMs(selectedDuration.value, contentBytes);
+    const estimatedMs = estimateEncryptionDurationMs(selectedDuration.value, contentBytes, authDuration.value, shareMode.value === 'file' ? 2 : 1);
+    // A receiver that already joined pinned the current fingerprint; changing
+    // the signer set would make it reject every transfer.
+    const authLocked = isEncrypting.value || identityBusy.value || receiverCount.value > 0;
     const baselineEstimate = encryptionDurationEstimates[selectedDuration.value];
     const willUseRelay = !channelOpen;
     const overRelayLimit = willUseRelay && shareMode.value === 'text' && contentBytes > RELAY_PLAINTEXT_MAX_BYTES;
@@ -808,7 +858,7 @@ export default component$(() => {
                     <input
                         id="share-link"
                         readOnly
-                        value={linkReady ? shareUrl : 'Preparing signing key…'}
+                        value={linkReady ? shareUrl : 'Preparing signing keys…'}
                         class="link-input"
                         onFocus$={(_, el) => el.select()}
                     />
@@ -939,36 +989,73 @@ export default component$(() => {
                     </div>
                 )}
 
-                <SelectInput
-                    name="encryptionDuration"
-                    label="Encryption Duration"
-                    values={encryptionDurationsList}
-                    defaultValue={EncryptionDuration.Fast}
-                    onChange$={$((e: Event) => {
-                        const target = e.target as HTMLSelectElement | null;
-                        if (!target) return;
-                        selectedDuration.value = Number(target.value) as EncryptionDuration;
-                    })}
-                />
+                <fieldset class="crypto-section">
+                    <legend class="crypto-section__title">Encryption — keeps the contents secret</legend>
+                    <p class="hint">
+                        Key-encapsulation algorithms from different mathematical families. All their secrets are combined, so an attacker
+                        has to break every active one to read anything.
+                    </p>
+                    <SelectInput
+                        name="encryptionDuration"
+                        label="Encryption strength"
+                        values={encryptionDurationsList}
+                        defaultValue={EncryptionDuration.Fast}
+                        onChange$={$((e: Event) => {
+                            const target = e.target as HTMLSelectElement | null;
+                            if (!target) return;
+                            selectedDuration.value = Number(target.value) as EncryptionDuration;
+                        })}
+                    />
+                    <EncryptionFamiliesPanel purpose="encryption" duration={selectedDuration.value} title="Encryption algorithms by family" />
+                </fieldset>
 
-                <EncryptionFamiliesPanel duration={selectedDuration.value} />
-
-                <div class="stack">
-                    <FingerprintDisplay
-                        bytes={fingerprintBytesStore.bytes ?? null}
-                        label="Signing key fingerprint"
-                        format={fingerprintFormat.value}
-                        onFormatChange$={$((next: FingerprintFormat) => (fingerprintFormat.value = next))}
+                <fieldset class="crypto-section">
+                    <legend class="crypto-section__title">Sender authentication — proves it came from you</legend>
+                    <p class="hint">
+                        Every transfer is signed with each active signature algorithm, and the receiver requires all of them to verify.
+                        The fingerprint below covers every signing key, so a forger has to break every active algorithm.
+                    </p>
+                    <SelectInput
+                        name="authenticationDuration"
+                        label="Authentication strength"
+                        values={authenticationDurationsList}
+                        value={authDuration.value}
+                        disabled={authLocked}
+                        onChange$={$((e: Event) => {
+                            const target = e.target as HTMLSelectElement | null;
+                            if (!target) return;
+                            applyAuthDuration$(Number(target.value) as EncryptionDuration);
+                        })}
                     />
                     <p class="hint">
-                        Every transfer is signed with this Dilithium key so the receiver can confirm it came from you.{' '}
-                        <strong>When to switch:</strong> the URL form goes wherever the link goes — if you're forwarding the link
-                        through email, chat, or a server you don't fully trust, an attacker on that channel sees the fingerprint and
-                        can't be caught swapping it. Pick <em>Numeric</em> or <em>Alphanumeric</em> when you can read the code aloud in a
-                        meeting, on a call, or in person; the link stays clean and the verification check moves to a channel the
-                        attacker isn't on.
+                        {identityBusy.value
+                            ? 'Generating signing keys…'
+                            : receiverCount.value > 0
+                              ? 'Locked while a receiver is connected — they already pinned this fingerprint.'
+                              : 'Changing this changes the fingerprint and the share link; links you already sent stop working.'}
                     </p>
-                </div>
+                    <EncryptionFamiliesPanel
+                        purpose="authentication"
+                        duration={authDuration.value}
+                        title="Signature algorithms by family"
+                    />
+
+                    <div class="stack">
+                        <FingerprintDisplay
+                            bytes={fingerprintBytesStore.bytes ?? null}
+                            label="Signing identity fingerprint"
+                            format={fingerprintFormat.value}
+                            onFormatChange$={$((next: FingerprintFormat) => (fingerprintFormat.value = next))}
+                        />
+                        <p class="hint">
+                            <strong>When to switch:</strong> the URL form goes wherever the link goes — if you're forwarding the link
+                            through email, chat, or a server you don't fully trust, an attacker on that channel sees the fingerprint and
+                            can't be caught swapping it. Pick <em>Numeric</em> or <em>Alphanumeric</em> when you can read the code aloud in
+                            a meeting, on a call, or in person; the link stays clean and the verification check moves to a channel the
+                            attacker isn't on.
+                        </p>
+                    </div>
+                </fieldset>
 
                 {(isEncrypting.value || progress.pct > 0) && (
                     <div class="progress">

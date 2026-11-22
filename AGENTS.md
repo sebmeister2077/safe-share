@@ -20,14 +20,16 @@ client/                      Qwik + Qwik City (SSR) + Vite + Tailwind
   src/routes/share/[roomId]/index.tsx     sender page (room setup, key request, encrypt, send)
   src/routes/receive/[roomId]/index.tsx   receiver page (link parsing, keygen, verify, decrypt)
   src/routes/plugin@security-headers.ts   per-request CSP nonce + HSTS etc. for every SSR response
-  src/utils/encryption/      encryptData / decryptData (cascade), kemCombiner (HKDF), prepareKeyGens,
+  src/utils/encryption/      encryptData / decryptData (KEM cascade), kemCombiner (HKDF), prepareKeyGens,
+                             signatures (detached sign/verify for every signature scheme),
                              handlePrepareEncription (sender key request), receiverAuth (link secret + MAC),
                              cryptoLazy (lazy imports of every PQC lib)
-  src/utils/transport/       payload.ts (wire format, signing, fingerprints, file-meta validation),
+  src/utils/transport/       payload.ts (wire format, multi-signature envelope, identity fingerprint, file-meta validation),
                              webrtc.ts (per-receiver peers), socketUrl.ts
   src/utils/securityHeaders.ts            CSP / header builder used by the plugin
   src/constants/             transportLimits.ts (mirrors backend), time.ts (keyExchangeTimeoutMs)
-  src/enums/                 encryptionTypes, encryptionDuration (tiers), SocketEventTypes
+  src/enums/                 encryptionTypes, encryptionDuration (encryption + authentication tiers),
+                             encryptionFamilies (family/purpose/disabled metadata for the share page), SocketEventTypes
   vercel.json, public/_headers            static-asset headers only (see "Deployment")
 docs/                        architecture docs — index in docs/README.md
 .github/workflows/           ci.yml (PR/main checks), main_sfs-dev-api.yml (backend deploy to Fly)
@@ -51,13 +53,13 @@ End-to-end check (what CI can't do): run the backend with `CLIENT_URL=http://loc
 
 ## How a transfer works (short version)
 
-1. Sender opens `/share/<roomId>`: emits `CreateRoom`, registers a join **code** (`CreateRoomCode`, 5-minute TTL, auto-rotated), mints a Dilithium signing key (persisted per room in `sessionStorage`) and a 32-byte **link secret**.
+1. Sender opens `/share/<roomId>`: emits `CreateRoom`, registers a join **code** (`CreateRoomCode`, 5-minute TTL, auto-rotated), builds a **signing identity** — one keypair per signature scheme in the chosen authentication tier (Dilithium always; Falcon, MAYO, superDilithium, SPHINCS+, superSPHINCS by tier), persisted with the tier per room in `sessionStorage` — and a 32-byte **link secret**. The fingerprint is a SHA-256 prefix over all signers' public keys.
 2. Share link = `/receive/<roomId>?code=<code>&fp=<fingerprint>|fp-mode=numeric|alpha#k=<linkSecret>`. The `#k` fragment never reaches any server.
 3. Receiver validates the link (fails closed), moves `code`/`#k` from the URL into `sessionStorage`, emits `JoinRoom { roomId, code }`. Invalid/expired code → `JoinRejected`.
 4. Sender creates one WebRTC peer per receiver (offers addressed with `to`), then on Send: `RequestPublicRequestKey { encryptionTypes, nonce }`.
 5. Receiver generates KEM keypairs, replies `SendPublicRequestKey { keys, mac }` where `mac = HMAC(linkSecret, roomId‖nonce‖keys)`. Sender ignores bundles whose MAC fails.
-6. Sender cascade-encrypts (KEM keys combined via HKDF), signs `{roomId, keysDigest, payload}` with Dilithium, sends over the authenticated receiver's data channel (or the relay for text ≤ 1 MB).
-7. Receiver verifies signature against the pinned fingerprint + room + its own keys digest, decrypts, drops its private keys.
+6. Sender cascade-encrypts with KEMs only (combined via HKDF), signs `{roomId, keysDigest, payload}` with **every** key in its identity, sends over the authenticated receiver's data channel (or the relay for text ≤ 1 MB).
+7. Receiver checks the signer set against the pinned fingerprint, requires every signature to verify, checks room + its own keys digest, decrypts, drops its private keys.
 
 Full detail: [docs/text-flow.md](docs/text-flow.md), [docs/file-flow.md](docs/file-flow.md), [docs/security-model.md](docs/security-model.md).
 
@@ -68,7 +70,7 @@ These were established by a security audit; each has a test or was verified end-
 1. **Never trust a client-supplied `roomId` on the server.** Relay handlers resolve the caller's own room and role via `requireSenderRoom` / `requireReceiverRoom` and emit only there. Sender-only: `SendRoom`, `RequestPublicRequestKey`, `SendStarted`, `SendAborted`, `WebRtcOffer`. Receiver-only: `SendPublicRequestKey`, `KeygenProgress`, `WebRtcAnswer`. (`gateway.spec.ts`)
 2. **Join requires a valid code.** Unadmitted sockets never enter the socket.io room channel; early receivers are parked in `pendingJoins`. (`gateway.spec.ts`)
 3. **Receiver keys must be MAC-authenticated** with the link's `#k` secret before the sender encrypts to them; the secret must stay in the URL fragment / `sessionStorage` and never be sent to the server. (`receiverAuth.test.ts`)
-4. **Every transfer is signed; there is no unsigned mode.** Receivers reject unsigned payloads (`downgrade`), payloads for another room (`wrong-room`) or another receiver's keys (`wrong-recipient`), and links without `fp`/`fp-mode`. (`payload.test.ts`)
+4. **Every transfer is signed; there is no unsigned mode.** Every key in the sender's identity signs, the fingerprint covers the whole signer set, and the receiver requires all signatures (and Dilithium among them). Receivers reject unsigned payloads (`downgrade`), stripped/swapped signers (`fingerprint-mismatch`), any bad signature (`signature-invalid`), payloads for another room (`wrong-room`) or another receiver's keys (`wrong-recipient`), and links without `fp`/`fp-mode`. (`payload.test.ts`)
 5. **Received files are saved as `application/octet-stream`**, never with the sender's MIME type (blob URLs inherit the app origin → XSS). File metadata goes through `validateFileMeta` before any allocation; chunks must match `expectedChunkLength`.
 6. **CSP: scripts run only with the per-request nonce** (`'strict-dynamic'`). Never add `'unsafe-eval'`, inline event-handler attributes, or un-nonced `<script>`; inline scripts must use `useServerData('nonce')`. New network origins go in `utils/securityHeaders.ts` (`connect-src`). (`securityHeaders.test.ts`)
 7. **Origins and client IPs:** backend accepts browser origins only from `CLIENT_URL` (HTTP CORS *and* WebSocket `allowRequest`); per-IP limits use `CLIENT_IP_HEADER` (`Fly-Client-IP` in prod) or the right-most `X-Forwarded-For` hop — never the left-most. (`abuse-control.service.spec.ts`)
@@ -103,7 +105,9 @@ These were established by a security audit; each has a test or was verified end-
 
 ## Known gaps / backlog
 
-Tracked in `TODOS.md`; the security-relevant ones are in [docs/security-model.md#known-gaps](docs/security-model.md#known-gaps). Highlights: anyone holding the full link can still act as the receiver (a short authentication string between the two screens is the planned fix); the pre-send algorithm **self-test is planned, not implemented**; signature algorithms in the cascade (SPHINCS+, Falcon, MAYO, …) sign with throwaway keys and add no confidentiality or authenticity; `style-src` still allows `'unsafe-inline'`; WebRTC reveals peers' IPs (no relay-only mode).
+Tracked in `TODOS.md`; the security-relevant ones are in [docs/security-model.md#known-gaps](docs/security-model.md#known-gaps). Highlights: anyone holding the full link can still act as the receiver (a short authentication string between the two screens is the planned fix); the pre-send algorithm **self-test is planned, not implemented**; `style-src` still allows `'unsafe-inline'`; WebRTC reveals peers' IPs (no relay-only mode).
+
+Algorithm policy: signature schemes never go in the encryption cascade (they can't encrypt) — they belong in `authenticationDurationMappings`. Quantum-breakable algorithms (HPKE/P-256) stay in no tier and are marked `disabledReason` in `encryptionFamilies.ts`.
 
 ## Documentation map
 

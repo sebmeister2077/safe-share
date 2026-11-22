@@ -2,11 +2,11 @@ import { $, component$, type NoSerialize, noSerialize, useSignal, useStore, useS
 import { useLocation } from '@builder.io/qwik-city';
 import { io, type Socket } from 'socket.io-client';
 import { getHpkeSuite } from '~/utils/encryption/cryptoLazy';
-import { dencryptMultipleData } from '~/utils/encryption/decryptData';
+import { buildDecryptOptions, dencryptMultipleData } from '~/utils/encryption/decryptData';
 import { notifyError, notifySuccess } from '~/utils/notify';
 import Button from '~/components/button';
 import { SocketEventTypes } from '~/enums/SocketEventTypes';
-import { EncryptionTypes } from '~/enums/encryptionTypes';
+import { EncryptionTypes, getTextForEncriptionType } from '~/enums/encryptionTypes';
 import { prepareKeygens } from '~/utils/encryption/prepareKeyGens';
 import { keyExchangeTimeoutMs } from '~/constants/time';
 import { type EncryptionTypesThatRequireInputs } from '~/utils/encryption/handlePrepareEncription';
@@ -62,6 +62,8 @@ export default component$(() => {
     const linkProblem = useSignal<string>('');
     const receivedText = useSignal<string>('');
     const verificationStatus = useSignal<'verified' | ''>('');
+    // Names of the signature algorithms that all verified the last transfer.
+    const verifiedSigners = useSignal<string>('');
     const status = useSignal<ReceiveStatus>('connecting');
     // OOB verification mode driven by the URL. `'compact'` means the link
     // already carries the fingerprint; the other two mean the receiver has to
@@ -307,26 +309,8 @@ export default component$(() => {
             // Decryption succeeded — drop any stashed copy.
             pendingPayload.value = '';
             const payload = unpacked.payload;
-            const decryptOptions = [...payload.layers].reverse().map((layer: any) => {
-                switch (layer.type) {
-                    case EncryptionTypes.hpkeJs:
-                        return { type: layer.type, enc: new Uint8Array(layer.enc), privateKey: privateKeys[layer.type] };
-                    case EncryptionTypes.ntru:
-                    case EncryptionTypes.crystalsKyber:
-                    case EncryptionTypes.mceliece:
-                    case EncryptionTypes.hqc:
-                    case EncryptionTypes.frodokem:
-                        return {
-                            type: layer.type,
-                            cypherText: new Uint8Array(layer.cypherText),
-                            iv: new Uint8Array(layer.iv),
-                            privateKey: privateKeys[layer.type],
-                        };
-                    default:
-                        return { type: layer.type, publicKey: new Uint8Array(layer.publicKey) };
-                }
-            });
-            const decrypted = await dencryptMultipleData(new Uint8Array(payload.encryptedData), decryptOptions as any);
+            const decryptOptions = buildDecryptOptions(payload.layers, privateKeys);
+            const decrypted = decryptOptions && (await dencryptMultipleData(new Uint8Array(payload.encryptedData), decryptOptions));
             if (!decrypted) {
                 notifyError('Failed to decrypt the received data');
                 status.value = senderPresent.value ? 'waiting-for-send' : 'sender-missing';
@@ -334,6 +318,7 @@ export default component$(() => {
             }
             receivedText.value = new TextDecoder().decode(decrypted);
             dropReceiverKeys();
+            verifiedSigners.value = unpacked.signers.map(getTextForEncriptionType).join(', ');
             verificationStatus.value = 'verified';
             status.value = 'received';
             transferTimer.startedAt = 0;
@@ -385,26 +370,8 @@ export default component$(() => {
                 status.value = senderPresent.value ? 'waiting-for-send' : 'sender-missing';
                 return;
             }
-            const decryptOptions = [...meta.layers].reverse().map((layer: any) => {
-                switch (layer.type) {
-                    case EncryptionTypes.hpkeJs:
-                        return { type: layer.type, enc: new Uint8Array(layer.enc), privateKey: privateKeys[layer.type] };
-                    case EncryptionTypes.ntru:
-                    case EncryptionTypes.crystalsKyber:
-                    case EncryptionTypes.mceliece:
-                    case EncryptionTypes.hqc:
-                    case EncryptionTypes.frodokem:
-                        return {
-                            type: layer.type,
-                            cypherText: new Uint8Array(layer.cypherText),
-                            iv: new Uint8Array(layer.iv),
-                            privateKey: privateKeys[layer.type],
-                        };
-                    default:
-                        return { type: layer.type, publicKey: new Uint8Array(layer.publicKey) };
-                }
-            });
-            const decrypted = await dencryptMultipleData(ciphertext, decryptOptions as any);
+            const decryptOptions = buildDecryptOptions(meta.layers, privateKeys);
+            const decrypted = decryptOptions && (await dencryptMultipleData(ciphertext, decryptOptions));
             if (!decrypted) {
                 notifyError('Failed to decrypt the received file');
                 status.value = senderPresent.value ? 'waiting-for-send' : 'sender-missing';
@@ -466,6 +433,7 @@ export default component$(() => {
                     status.value = 'rejected';
                     return;
                 }
+                verifiedSigners.value = unpacked.signers.map(getTextForEncriptionType).join(', ');
                 fileTransferStore.meta = noSerialize(meta);
                 fileTransferStore.chunks = noSerialize(new Array<Uint8Array>(meta.totalChunks));
                 fileTransferStore.received = 0;
@@ -759,7 +727,10 @@ export default component$(() => {
             ) : null}
 
             {verificationStatus.value === 'verified' && (
-                <p class="callout callout--ok">✓ Signature verified — sender matches the room URL fingerprint.</p>
+                <p class="callout callout--ok">
+                    ✓ Signatures verified{verifiedSigners.value ? ` (${verifiedSigners.value})` : ''} — sender matches the room URL
+                    fingerprint.
+                </p>
             )}
 
             {transferTimer.startedAt > 0 &&

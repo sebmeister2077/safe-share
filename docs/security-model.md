@@ -4,7 +4,7 @@ What safeshare protects, against whom, how each protection works, where it is en
 
 ## Assets and adversaries
 
-**Assets:** the plaintext (text or file), the receiver's KEM private keys, the sender's Dilithium signing key, the share link's secrets (join code, `#k` link secret).
+**Assets:** the plaintext (text or file), the receiver's KEM private keys, the sender's signing keys (one per signature scheme in its authentication tier), the share link's secrets (join code, `#k` link secret).
 
 | Adversary | Can | Must not be able to |
 | --- | --- | --- |
@@ -29,7 +29,7 @@ https://safeshare.live/receive/<roomId>?code=<joinCode>&fp=<fingerprint>#k=<link
 | --- | --- | --- |
 | `roomId` (path) | web host (page load) and signalling server | Names the room. Not a secret on its own; logged only as a truncated SHA-256 (`logId`). |
 | `code` | web host (page load) and signalling server (`JoinRoom`) | Admission to the room. 16 random bytes, valid 5 minutes (sender rotates automatically, with the link). |
-| `fp` / `fp-mode` | web host (page load) only | Pins the sender's Dilithium public key (16-byte SHA-256 prefix, or a numeric/alphanumeric truncation read out of band). Required — links without it are refused. |
+| `fp` / `fp-mode` | web host (page load) only | Pins the sender's signing identity — a 16-byte SHA-256 prefix over every signer's public key (or a numeric/alphanumeric truncation read out of band). Required — links without it are refused. |
 | `#k` | **never** (URL fragment) | 32 random bytes; keys the HMAC that authenticates the receiver's public keys to the sender. |
 
 The receiver moves `code` and `#k` out of the address bar into `sessionStorage` right after reading them (reloads still work), so they don't linger in history, sync or screenshots.
@@ -41,13 +41,13 @@ The receiver moves `code` and `#k` out of the address bar into `sessionStorage` 
 | 1 | **Room/role-scoped relays** — handlers use `requireSenderRoom` / `requireReceiverRoom` and emit only into the caller's own room; WebRTC offers/ICE from the sender are addressed (`to`) to a receiver of that room, receiver messages go to the sender tagged with `from` | Cross-room injection, receivers impersonating the sender | `backend/src/gateway/gateway.ts` | `gateway.spec.ts` |
 | 2 | **Join codes** — `JoinRoom` requires a registered, unexpired code; sockets arriving before the sender are parked outside the channel (`pendingJoins`) and admitted or rejected when the code is registered; `JoinRejected` tells the receiver the link expired | Room-id-only joins, eavesdropping on room traffic | `gateway.ts` (`onJoinRoom`, `onCreateCode`, `admitPendingJoins`) | `gateway.spec.ts` |
 | 3 | **Receiver key authentication** — sender sends a fresh `nonce`; receiver returns `{ keys, mac }` with `mac = HMAC-SHA256(#k, label‖roomId‖nonce‖keys)`; sender ignores bundles that fail, encrypts only to the first authenticated one and sends over that receiver's own data channel | Server or room-id holder substituting public keys (stealing the secret) | `client/src/utils/encryption/receiverAuth.ts`, `handlePrepareEncription.ts` | `receiverAuth.test.ts` |
-| 4 | **Mandatory signatures with context binding** — every envelope is Dilithium-signed over `{ v, roomId, keysDigest, payload }`; receiver checks fingerprint, signature, room and that `keysDigest` matches the keys it handed out | Forged transfers (the server knows the receiver's public keys), replay into another room or onto another receiver | `client/src/utils/transport/payload.ts` | `payload.test.ts` |
+| 4 | **Mandatory multi-algorithm signatures with context binding** — every envelope is signed over `{ v, roomId, keysDigest, payload }` by each scheme in the sender's authentication tier (Dilithium always; plus Falcon, MAYO, superDilithium, SPHINCS+, superSPHINCS by tier); the fingerprint covers the whole signer set; receiver checks fingerprint, **every** signature, room and that `keysDigest` matches the keys it handed out | Forged transfers (the server knows the receiver's public keys), a break of any single signature family, stripping a signer to downgrade, replay into another room or onto another receiver | `client/src/utils/transport/payload.ts`, `client/src/utils/encryption/signatures.ts` | `payload.test.ts` |
 | 5 | **Fail-closed links** — damaged `fp`, unknown `fp-mode`, missing `fp`/`fp-mode`, missing `code` or `#k` stop the receive page before it connects; in code mode, files are refused until the code is entered | Silent downgrade to unauthenticated transfers | `client/src/routes/receive/[roomId]/index.tsx` | browser-verified |
 | 6 | **Safe file receive** — `validateFileMeta` (size ≤ 2× `FILE_MAX_BYTES`, chunk count consistent, digest format, sanitized name), exact chunk lengths, ordered frame queue, SHA-256 digest check, Blob type always `application/octet-stream` | Code execution via HTML/SVG blob in the app origin, memory exhaustion, chunk smuggling | `payload.ts`, receive page | `payload.test.ts` |
 | 7 | **Nonce CSP + security headers** for every SSR response: `script-src 'nonce-…' 'strict-dynamic' 'wasm-unsafe-eval'` (fallbacks ignored by modern browsers), `object-src 'none'`, `base-uri 'none'`, `frame-ancestors 'none'`, `connect-src` = self + API origin, HSTS (2 years, includeSubDomains), nosniff, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, COOP, Permissions-Policy | XSS (injected inline scripts, event handlers, `data:` scripts), clickjacking, link leakage via Referer, protocol downgrade | `client/src/routes/plugin@security-headers.ts`, `client/src/utils/securityHeaders.ts` | `securityHeaders.test.ts` + injection test in browser |
 | 8 | **Origin allow-list** — `CLIENT_URL` for HTTP CORS and WebSocket upgrades (`allowRequest`); unset in production ⇒ deny | Other sites driving the API from a visitor's browser | `backend/src/constants/origins.ts`, `gateway.ts`, `main.ts` | curl-verified |
 | 9 | **Abuse control** — per-IP connection/room caps, per-event token buckets, room TTLs; client IP from `CLIENT_IP_HEADER` (`Fly-Client-IP`) or right-most `X-Forwarded-For` | DoS, cap evasion via spoofed headers, all users sharing the proxy's IP | `backend/src/gateway/abuse-control.service.ts`, `constants/abuse.ts` | `abuse-control.service.spec.ts` |
-| 10 | **Key hygiene** — receiver private keys are per-Send and dropped after decrypt; signing key and link secret live only in the sender tab's `sessionStorage` | Key reuse/exposure window | share/receive pages | — |
+| 10 | **Key hygiene** — receiver private keys are per-Send and dropped after decrypt; signing keys and link secret live only in the sender tab's `sessionStorage` | Key reuse/exposure window | share/receive pages | — |
 | 11 | **Supply chain** — production deps audit-clean; CI fails on high-severity advisories; GitHub Actions pinned to SHAs; Dependabot for npm + actions | Vulnerable/compromised dependencies | `.github/workflows/*.yml`, `.github/dependabot.yml` | CI |
 
 ## Lifetimes
@@ -57,7 +57,7 @@ The receiver moves `code` and `#k` out of the address bar into `sessionStorage` 
 | Join code | 5 min from issue (`ROOM_CODE_TTL_MS`); sender rotates code + link on expiry; already-admitted receivers stay |
 | Room | Until the sender leaves, 30 min idle, or 6 h max (`constants/abuse.ts`) |
 | Link secret `#k` | Per sender tab and room (`sessionStorage`) |
-| Sender signing key | Per sender tab and room (`sessionStorage`) — reload keeps the fingerprint valid |
+| Sender signing keys | Per sender tab and room (`sessionStorage`, with the chosen authentication tier) — reload keeps the fingerprint valid; changing the tier changes it |
 | Receiver KEM keys | One Send; dropped after decrypt |
 
 ## Known gaps
@@ -67,11 +67,13 @@ Ordered by impact. None has a fix in progress; track in `TODOS.md`.
 1. **Full-link holders can act as the receiver.** The link is a bearer credential while the code is valid. Mitigations today: 5-minute code expiry, a dismiss-to-continue warning when 3+ people are in the room, and a payload bound to one receiver's keys. Planned fix: a short authentication string derived from the authenticated key bundle, compared out of band before sending.
 2. **WebRTC exposes IP addresses** to the other peer and the public STUN server (Google). A "relay only" option was considered and deferred by the owner.
 3. **`style-src 'unsafe-inline'`** remains (Qwik injects scoped styles inline). Lower risk than scripts but allows CSS-based exfiltration tricks if markup injection existed.
-4. **Signature algorithms inside the cascade** (SPHINCS+, superSPHINCS, Falcon, superDilithium, Dilithium-as-layer, MAYO) sign each layer with a throwaway keypair embedded in the layer descriptor. They add neither confidentiality nor sender authenticity — authenticity comes solely from the outer Dilithium envelope signature. Confidentiality comes from the KEM/HPKE layers.
-5. **No pre-send algorithm self-test** (planned); a misbehaving PQC library would surface as a decrypt failure, not be auto-disabled.
-6. **Client hosting is unconfirmed** (Vercel vs Cloudflare Pages — see [AGENTS.md#deployment](../AGENTS.md#deployment)); host-level header files may not apply. SSR security headers come from the app, so this only affects static assets.
-7. **Not independently audited.**
+4. **No pre-send algorithm self-test** (planned); a misbehaving PQC library would surface as a decrypt failure, not be auto-disabled.
+5. **Client hosting is unconfirmed** (Vercel vs Cloudflare Pages — see [AGENTS.md#deployment](../AGENTS.md#deployment)); host-level header files may not apply. SSR security headers come from the app, so this only affects static assets.
+6. **Not independently audited.**
+
+Quantum-breakable algorithms are disabled rather than used on their own: HPKE (P-256 ECDH) is in no encryption tier, and Ed25519 only appears inside the superDilithium/superSPHINCS hybrids, whose post-quantum half still holds.
 
 ## Audit history
 
 - **2026-11 internal audit** (AI-assisted). Fixed: unauthenticated receiver keys (control 3), unenforced join codes (2), cross-room event injection (1), fail-open unsigned/malformed links (4, 5), unbound signatures (4), wildcard CORS / WebSocket origin (8), unpinned GitHub Actions (11), missing security headers / inline-script CSP (7), raw room ids in logs, vulnerable dependencies incl. a critical `proxy-addr` advisory (11), spoofable/shared client IP for rate limits (9), sender-controlled MIME in downloads (6), unbounded file metadata (6), WebRTC channel hijack by later joiners (1, 3), unsigned mode (4).
+- **2026-11 follow-up.** Signature schemes were removed from the encryption cascade, where they signed with throwaway keys and added nothing, and now form the sender's multi-algorithm signing identity (4). HPKE (P-256 ECDH, quantum-breakable) was disabled.

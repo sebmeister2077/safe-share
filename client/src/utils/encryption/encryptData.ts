@@ -2,33 +2,19 @@ import { EncryptionTypes } from '~/enums/encryptionTypes';
 import { type PickFromConditionalType, type MakeConditionalType } from '~/models/UtilityTypes';
 import { $ } from '@builder.io/qwik';
 import {
-    getDilithium,
-    getFalcon,
     getHpkeSuite,
     getKyber1024,
     getLiboqs,
     getMceliece,
     getNtru,
-    getSphincs,
-    getSuperDilithium,
-    getSuperSphincs,
 } from './cryptoLazy';
 import { COMBINER_IV_BYTES, deriveCombinedKemKeys, isCombinerKemType, kemEncapsulate } from './kemCombiner';
 
+// Only KEMs (and the disabled HPKE) can be cascade layers. Signature schemes
+// cannot encrypt; they sign the envelope instead (see utils/encryption/signatures.ts).
 export type EncryptionOutput = {
     encryptedData: Uint8Array;
 } & (
-        | MakeConditionalType<
-            {
-                publicKey: Uint8Array;
-            },
-            | EncryptionTypes.sphincs
-            | EncryptionTypes.supersphincs
-            | EncryptionTypes.superdilithium
-            | EncryptionTypes.falcon
-            | EncryptionTypes.dilithiumCrystals
-            | EncryptionTypes.mayo
-        >
         | MakeConditionalType<
             {
                 enc: ArrayBuffer;
@@ -44,16 +30,6 @@ export type EncryptionOutput = {
         >
     );
 export type EncryptDataInput =
-    | MakeConditionalType<
-        // eslint-disable-next-line @typescript-eslint/no-empty-object-type
-        {},
-        | EncryptionTypes.sphincs
-        | EncryptionTypes.supersphincs
-        | EncryptionTypes.superdilithium
-        | EncryptionTypes.falcon
-        | EncryptionTypes.dilithiumCrystals
-        | EncryptionTypes.mayo
-    >
     | MakeConditionalType<
         {
             recipientPublicKey: CryptoKey;
@@ -79,52 +55,6 @@ export const encryptData = $(async function <Type extends EncryptionTypes>(
     };
     __log('begin', { inputBytes: data.byteLength });
     switch (opts.type) {
-        //Message type encryptions
-        case EncryptionTypes.sphincs: {
-            const sphincs = await getSphincs();
-            __log('module loaded');
-            const { privateKey, publicKey } = await sphincs.keyPair();
-            __log('keyPair done');
-            const encryptedData = await sphincs.sign(data, privateKey);
-            __log('sign done', { signatureBytes: encryptedData.byteLength });
-            return { encryptedData, publicKey, type: opts.type };
-        }
-        case EncryptionTypes.supersphincs: {
-            const superSphincs = await getSuperSphincs();
-            __log('module loaded');
-            const { privateKey, publicKey } = await superSphincs.keyPair();
-            __log('keyPair done');
-            const encryptedData = await superSphincs.sign(data, privateKey);
-            __log('sign done', { signatureBytes: encryptedData.byteLength });
-            return { encryptedData, publicKey, type: opts.type };
-        }
-        case EncryptionTypes.superdilithium: {
-            const superDilithium = await getSuperDilithium();
-            __log('module loaded');
-            const { privateKey, publicKey } = await superDilithium.keyPair();
-            __log('keyPair done');
-            const encryptedData = await superDilithium.sign(data, privateKey);
-            __log('sign done', { signatureBytes: encryptedData.byteLength });
-            return { encryptedData, publicKey, type: opts.type };
-        }
-        case EncryptionTypes.falcon: {
-            const falcon = await getFalcon();
-            __log('module loaded');
-            const { privateKey, publicKey } = await falcon.keyPair();
-            __log('keyPair done');
-            const encryptedData = await falcon.sign(data, privateKey);
-            __log('sign done', { signatureBytes: encryptedData.byteLength });
-            return { encryptedData, publicKey, type: opts.type };
-        }
-        case EncryptionTypes.dilithiumCrystals: {
-            const dilithium = await getDilithium();
-            __log('module loaded');
-            const { privateKey, publicKey } = await dilithium.keyPair();
-            __log('keyPair done');
-            const encryptedData = await dilithium.sign(data, privateKey);
-            __log('sign done', { signatureBytes: encryptedData.byteLength });
-            return { encryptedData, publicKey, type: opts.type };
-        }
         case EncryptionTypes.hpkeJs: {
             const { recipientPublicKey } = opts as PickFromConditionalType<EncryptDataInput, EncryptionTypes.hpkeJs>;
             const suite = await getHpkeSuite();
@@ -246,26 +176,6 @@ export const encryptData = $(async function <Type extends EncryptionTypes>(
                 inst.destroy();
             }
         }
-        case EncryptionTypes.mayo: {
-            const oqs = await getLiboqs();
-            __log('module loaded');
-            const inst = await oqs.createMAYO5();
-            try {
-                const { publicKey, secretKey } = inst.generateKeyPair();
-                __log('keyPair done');
-                const signature = inst.sign(data, secretKey);
-                __log('sign done', { signatureBytes: signature.byteLength });
-                // liboqs-js sign() is detached; pack as [u32 LE sigLen][sig][msg]
-                // so the decrypt side can split + verify with just the publicKey.
-                const envelope = new Uint8Array(4 + signature.length + data.length);
-                new DataView(envelope.buffer).setUint32(0, signature.length, true);
-                envelope.set(signature, 4);
-                envelope.set(data, 4 + signature.length);
-                return { encryptedData: envelope, publicKey, type: opts.type };
-            } finally {
-                inst.destroy();
-            }
-        }
         default:
             return null;
     }
@@ -302,7 +212,7 @@ export const encryptMultipleTimes = async function <Options extends readonly ({ 
     kemLayers.forEach((layer, j) => combinedByIndex.set(layer.index, { cypherText: layer.cypherText, key: combinedKeys[j] }));
 
     // Phase 2 — wrap in cascade order. KEM layers use their combined key; HPKE
-    // and signature layers keep their existing self-contained handling.
+    // (disabled, kept for reference) would keep its self-contained handling.
     let encrypted = data;
     const extraData: Omit<EncryptionOutput, 'encryptedData'>[] = [];
     for (let index = 0; index < encryptionOptions.length; index++) {

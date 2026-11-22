@@ -32,7 +32,7 @@ The goal is resistance against *"harvest now, decrypt later"* attacks: an advers
 | **Harvest-now-decrypt-later** | Encrypt with post-quantum algorithms so recorded traffic stays secret against future quantum attacks. |
 | **A single PQC algorithm/implementation is broken** | Cascade *multiple, independent* algorithms (and avoid relying on a single library maintainer). Breaking the data requires breaking **every** layer. |
 | **A PQC library misbehaves** | Not mitigated yet: a misbehaving library surfaces as a decrypt failure. A pre-send self-test that drops failing algorithms is on the [roadmap](#roadmap). |
-| **The server is compromised or malicious** | The server only brokers the connection (signaling + optional relay) and never holds private keys or plaintext. It also cannot substitute keys or forge transfers: the receiver's public keys are MAC-authenticated with a secret in the link's `#fragment`, and every transfer is Dilithium-signed and pinned to the sender's fingerprint. See [docs/security-model.md](docs/security-model.md). |
+| **The server is compromised or malicious** | The server only brokers the connection (signaling + optional relay) and never holds private keys or plaintext. It also cannot substitute keys or forge transfers: the receiver's public keys are MAC-authenticated with a secret in the link's `#fragment`, and every transfer is signed by each of the sender's signature schemes (Dilithium, Falcon, MAYO, optionally SPHINCS+) and pinned to the sender's fingerprint. See [docs/security-model.md](docs/security-model.md). |
 | **Eavesdropper on the wire** | Payload is encrypted client-side before it leaves the browser (end-to-end). |
 
 **Out of scope / assumptions:** the integrity of the user's own device and browser.
@@ -69,11 +69,10 @@ The WebSocket (Socket.IO) server is always used for **signaling**: room lifecycl
 
 A key distinction the design enforces: **confidentiality** (KEM + symmetric cipher) and **authenticity** (signatures) are different jobs.
 
-- **Confidentiality — layered KEMs + AEAD + HKDF combiner.** Each selected Key Encapsulation Mechanism (Kyber/ML-KEM, NTRU, McEliece, HQC, FrodoKEM) produces a shared secret with the receiver. Rather than keying each `AES-GCM` layer from its own secret in isolation, all KEM shared secrets are fed into an HKDF-based **KEM combiner** that derives a distinct per-layer key bound to *every* shared secret plus a transcript over the full algorithm list and every KEM ciphertext. An attacker must break **all** KEMs before they can peel even a single layer, and tampering with the algorithm list or any KEM ciphertext changes the derived keys (downgrade resistance). HPKE (RFC 9180) stays self-contained — it already derives its key via HKDF internally.
-- **Authenticity — one signature.** Every transfer is signed with the sender's per-room CRYSTALS-Dilithium key, bound to the room and the receiver's keys, and verified against the fingerprint in the link (or a code read out of band). Signing is mandatory. *Cascading multiple signatures adds no confidentiality* — only one is needed for authenticity.
-- **User-selectable strength.** The user picks an "encryption duration" tier (Fast → Ultra High). Higher tiers add slower but independent algorithms.
-
-> Note: the cascade still contains signature schemes (SPHINCS+, superSPHINCS, Falcon, superDilithium, MAYO) as "layers". They sign with throwaway keys and provide neither confidentiality nor sender authenticity; confidentiality comes from the KEM/HPKE layers and authenticity from the outer Dilithium signature. See [docs/security-model.md#known-gaps](docs/security-model.md#known-gaps).
+- **Confidentiality — layered KEMs + AEAD + HKDF combiner.** Each selected Key Encapsulation Mechanism (Kyber/ML-KEM, NTRU, FrodoKEM, HQC, McEliece) produces a shared secret with the receiver. Rather than keying each `AES-GCM` layer from its own secret in isolation, all KEM shared secrets are fed into an HKDF-based **KEM combiner** that derives a distinct per-layer key bound to *every* shared secret plus a transcript over the full algorithm list and every KEM ciphertext. An attacker must break **all** KEMs before they can peel even a single layer, and tampering with the algorithm list or any KEM ciphertext changes the derived keys (downgrade resistance).
+- **Authenticity — multi-algorithm signatures.** Signature schemes cannot encrypt, so they are not cascade layers. Instead every transfer is signed by each scheme in the sender's per-room signing identity (Dilithium always; Falcon, MAYO, superDilithium, SPHINCS+, superSPHINCS by tier), bound to the room and the receiver's keys. The fingerprint in the link (or a code read out of band) covers every signer's public key, and the receiver requires **all** signatures to verify — so forging a transfer means breaking every signature family in use, and dropping a signer changes the fingerprint. Signing is mandatory.
+- **User-selectable strength, chosen separately.** The share page has an *encryption strength* (Fast → High) and an *authentication strength* (Fast → Ultra High). Each lists every algorithm grouped by family, with its tier and cost, so unused ones show as disabled.
+- **No quantum-breakable algorithm on its own.** HPKE (P-256 ECDH) is disabled because Shor's algorithm breaks it; Ed25519 only appears inside the superDilithium / superSPHINCS hybrids.
 
 ---
 
@@ -82,19 +81,19 @@ A key distinction the design enforces: **confidentiality** (KEM + symmetric ciph
 | Algorithm | Family | Role | Standardization | Approx. cost |
 | --- | --- | --- | --- | --- |
 | **CRYSTALS-Kyber** (Kyber1024) | Lattice | KEM (confidentiality) | NIST **ML-KEM** (FIPS 203) | keygen ~20ms, enc/dec fast |
-| **HPKE** (P-256 + HKDF + AES-GCM) | Hybrid | KEM + AEAD | RFC 9180 | very fast |
 | **NTRU** | Lattice | KEM (confidentiality) | NIST round finalist | keygen ~200ms, enc/dec ~20ms |
 | **FrodoKEM** (FrodoKEM-976-AES) | Lattice (plain LWE) | KEM (confidentiality) | ISO standardization | keygen + encap ~25ms |
 | **HQC** (HQC-256) | Code-based | KEM (confidentiality) | NIST selected backup KEM (2025) | keygen ~50ms, encap ~90ms |
 | **Classic McEliece** | Code-based | KEM (confidentiality) | NIST candidate | keygen 4–19s (very slow), enc/dec ~200ms |
-| **CRYSTALS-Dilithium** | Lattice | Signature (authenticity) | NIST **ML-DSA** (FIPS 204) | keygen ~3s, sign/verify ~6ms |
-| **superDilithium** | Lattice (hybrid) | Signature | — | keygen ~100ms, sign/verify 2–10ms |
-| **Falcon** | Lattice | Signature | NIST selected (FN-DSA) | keygen/sign/verify ~100ms |
-| **MAYO** (MAYO-5) | Multivariate | Signature | NIST additional-signatures round | keygen ~14ms, sign ~19ms |
-| **SPHINCS+** | Hash-based | Signature | NIST **SLH-DSA** (FIPS 205) | keygen ~2-3s, sign/verify ~30s (very slow) |
-| **superSPHINCS** | Hash-based (hybrid) | Signature | — | keygen ~3s, sign/verify ~30s (very slow) |
+| ~~**HPKE**~~ (P-256 + HKDF + AES-GCM) | Classical | KEM + AEAD — **disabled** (quantum-breakable) | RFC 9180 | very fast |
+| **CRYSTALS-Dilithium** | Lattice | Signature (authenticity, always on) | NIST **ML-DSA** (FIPS 204) | keygen ~3s (once per room), sign ~6ms |
+| **Falcon** | Lattice | Signature (authenticity) | NIST selected (FN-DSA) | keygen/sign ~100ms |
+| **MAYO** (MAYO-5) | Multivariate | Signature (authenticity) | NIST additional-signatures round | keygen ~14ms, sign ~19ms |
+| **superDilithium** | Lattice + Ed25519 hybrid | Signature (authenticity) | — | keygen ~250ms, sign ~5ms |
+| **SPHINCS+** | Hash-based | Signature (authenticity) | NIST **SLH-DSA** (FIPS 205) | keygen ~0.5s, sign ~5–14s (very slow) |
+| **superSPHINCS** | Hash-based + Ed25519 hybrid | Signature (authenticity) | — | keygen ~0.5s, sign ~5–14s (very slow) |
 
-> Tiers are cumulative: **Fast** = Kyber, NTRU, FrodoKEM, HPKE, Falcon, MAYO, superDilithium; **Medium** adds Dilithium and HQC; **High** adds Classic McEliece; **Ultra High** adds SPHINCS+ and superSPHINCS. The slow / single-maintainer SPHINCS+ schemes run only on the opt-in Ultra High tier. The roadmap consolidates toward the standardized **ML-KEM / ML-DSA** primitives while preserving the multi-layer goal.
+> Tiers are cumulative and chosen separately. **Encryption:** Fast = Kyber, NTRU, FrodoKEM; Medium adds HQC; High adds Classic McEliece. **Authentication:** Fast = Dilithium, Falcon, MAYO; Medium adds superDilithium; High adds SPHINCS+; Ultra High adds superSPHINCS. The roadmap consolidates toward the standardized **ML-KEM / ML-DSA** primitives while preserving the multi-family goal.
 
 ---
 
@@ -213,14 +212,15 @@ CLIENT_IP_HEADER=                            # header carrying the real client I
 - Room lifecycle over Socket.IO with abuse control (rate limits, per-IP caps, TTLs) and automatic rejoin after reconnects.
 - Join codes enforced on join, 5-minute expiry with automatic link rotation (one-time-code mode supported server-side).
 - Authenticated public-key handshake (receiver keys MAC'd with the link's `#fragment` secret).
-- Cascading `encryptMultipleTimes` / `dencryptMultipleData` with an HKDF KEM combiner; four "encryption duration" tiers.
-- Mandatory Dilithium signing bound to room + receiver keys; fingerprint in the link or read out of band (numeric/alphanumeric, QR handoff).
+- Cascading `encryptMultipleTimes` / `dencryptMultipleData` with an HKDF KEM combiner; three encryption tiers and four authentication tiers, picked separately.
+- Mandatory multi-algorithm signing (Dilithium always, plus Falcon/MAYO/superDilithium/SPHINCS+/superSPHINCS by tier) bound to room + receiver keys; one fingerprint over all signing keys in the link or read out of band (numeric/alphanumeric, QR handoff).
+- Signature schemes removed from the encryption cascade (they signed with throwaway keys and added nothing there); HPKE (P-256) disabled as quantum-breakable.
 - Transport: per-receiver WebRTC data channels (text + files up to 100 MB) with an encrypted WebSocket relay fallback for text (≤ 1 MB).
 - Security headers: per-request nonce CSP, HSTS, origin allow-list; CI with audits, tests and pinned actions.
 
 **Known limitations**
 - Anyone holding the full link can act as the receiver while the code is valid (short authentication string planned).
-- No pre-send algorithm self-test; signature schemes in the cascade add no security (see the note above).
+- No pre-send algorithm self-test.
 - WebRTC reveals peers' IP addresses; no TURN server (hard NATs fall back to the relay, text only).
 - No persistence (rooms are in-memory); both people must be online at once.
 
@@ -247,6 +247,6 @@ Firebase authentication, payments, saved user settings, anonymous-user toggle.
 - **KEM combiner:** implemented — multiple KEM secrets are combined with an HKDF-based combiner (transcript-bound, domain-separated per layer) rather than XOR/naive chaining. See [`client/src/utils/encryption/kemCombiner.ts`](client/src/utils/encryption/kemCombiner.ts).
 - **Large files:** the WebSocket relay buffers data in memory; large transfers should prefer the WebRTC path, with the relay capped to small payloads.
 - **Security headers / CSP:** every server-rendered page gets a Content-Security-Policy with a per-request script nonce plus `'strict-dynamic'`, HSTS, and anti-framing headers from [`client/src/routes/plugin@security-headers.ts`](client/src/routes/plugin@security-headers.ts). Injected inline scripts and event handlers are blocked. Static-host header files (`client/vercel.json`, `client/public/_headers`) only cover static assets and don't apply to SSR responses. The plugin is skipped in `vite dev`.
-- **Mandatory signing:** every transfer is Dilithium-signed and receive links must carry the sender's fingerprint (or an out-of-band code mode); there is no unsigned mode.
+- **Mandatory signing:** every transfer is signed by every scheme in the sender's signing identity and receive links must carry the sender's fingerprint (or an out-of-band code mode); there is no unsigned mode.
 - **This project has not been independently audited.** Do not rely on it for high-stakes secrets yet.
 

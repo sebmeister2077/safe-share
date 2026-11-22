@@ -98,6 +98,24 @@
     color: var(--text-muted);
 }
 
+.crypto-section {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin: 0;
+    padding: 14px 16px 16px;
+    min-width: 0;
+    border: 1px solid var(--border-soft);
+    border-radius: 12px;
+}
+
+.crypto-section__title {
+    padding: 0 6px;
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
 .dot {
     display: inline-block;
     width: 10px;

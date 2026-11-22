@@ -13,7 +13,7 @@ This folder collects the architectural docs:
 - [text-flow.md](text-flow.md) — sequence diagram and step-by-step of the text path.
 - [file-flow.md](file-flow.md) — sequence diagram and step-by-step of the file path.
 - [encryption-cascade.md](encryption-cascade.md) — what `encryptMultipleTimes` actually does, layer ordering, and which library backs each layer.
-- [signing-and-fingerprint.md](signing-and-fingerprint.md) — Dilithium signing identity, fingerprint formats, and how the receiver pins the sender out-of-band.
+- [signing-and-fingerprint.md](signing-and-fingerprint.md) — multi-algorithm signing identity (Dilithium, Falcon, MAYO, SPHINCS+, …), fingerprint formats, and how the receiver pins the sender out-of-band.
 - [room-lifecycle.md](room-lifecycle.md) — server-side room state, signaling events, and disconnect cleanup.
 
 If you only have time for one doc, read [transport.md](transport.md) — everything else hangs off it.

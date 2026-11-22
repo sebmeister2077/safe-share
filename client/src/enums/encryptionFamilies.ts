@@ -1,9 +1,9 @@
 import { EncryptionTypes, getTextForEncriptionType } from './encryptionTypes';
-import { EncryptionDuration, encryptionDurationMappings } from './encryptionDuration';
+import { type EncryptionDuration, algorithmCostHint, authenticationDurationMappings, encryptionDurationMappings, allDurations } from './encryptionDuration';
 
 // Post-quantum (and adjacent) cryptographic families. Surfaced on the share
-// page so the operator can see which sectors the cascade currently spans and,
-// just as importantly, which ones are still missing from the implementation.
+// page so the sender can see which sectors each section spans and which ones
+// have no usable algorithm.
 export enum EncryptionFamily {
     Lattice = 'lattice',
     HashBased = 'hash-based',
@@ -14,6 +14,10 @@ export enum EncryptionFamily {
 }
 
 export type EncryptionRole = 'KEM' | 'Signature' | 'Hybrid PKE';
+
+// What an algorithm can actually do. KEMs/PKE keep the contents secret;
+// signature schemes can only prove who sent them.
+export type AlgorithmPurpose = 'encryption' | 'authentication';
 
 export interface FamilyMeta {
     label: string;
@@ -49,7 +53,7 @@ export const encryptionFamilyMeta: Record<EncryptionFamily, FamilyMeta> = {
     },
     [EncryptionFamily.Classical]: {
         label: 'Classical (pre-quantum)',
-        blurb: 'ECDH / Ed25519 / AES-GCM. Hybrid layer, broken by a CRQC alone.',
+        blurb: "ECDH / Ed25519. Broken by Shor's algorithm on a large quantum computer; only useful paired with a PQ scheme.",
         wiki: 'https://en.wikipedia.org/wiki/Public-key_cryptography',
     },
 };
@@ -57,115 +61,173 @@ export const encryptionFamilyMeta: Record<EncryptionFamily, FamilyMeta> = {
 export interface AlgorithmClassification {
     families: EncryptionFamily[];
     role: EncryptionRole;
+    purpose: AlgorithmPurpose;
     detail?: string;
+    // Set when the algorithm must not be used; shown instead of `detail`.
+    disabledReason?: string;
+    // Cannot be switched off (the base signature every receiver checks).
+    alwaysOn?: boolean;
 }
 
 export const algorithmFamilies: Record<EncryptionTypes, AlgorithmClassification> = {
     [EncryptionTypes.crystalsKyber]: {
         families: [EncryptionFamily.Lattice],
         role: 'KEM',
+        purpose: 'encryption',
         detail: 'Module-LWE (ML-KEM / FIPS 203).',
-    },
-    [EncryptionTypes.dilithiumCrystals]: {
-        families: [EncryptionFamily.Lattice],
-        role: 'Signature',
-        detail: 'Module-LWE / Module-SIS (ML-DSA / FIPS 204).',
-    },
-    [EncryptionTypes.falcon]: {
-        families: [EncryptionFamily.Lattice],
-        role: 'Signature',
-        detail: 'NTRU lattice, fast-Fourier sampling (FN-DSA / FIPS 206 draft).',
     },
     [EncryptionTypes.ntru]: {
         families: [EncryptionFamily.Lattice],
         role: 'KEM',
+        purpose: 'encryption',
         detail: 'NTRU ring-LWE.',
-    },
-    [EncryptionTypes.mceliece]: {
-        families: [EncryptionFamily.CodeBased],
-        role: 'KEM',
-        detail: 'Classic McEliece, binary Goppa codes.',
-    },
-    [EncryptionTypes.sphincs]: {
-        families: [EncryptionFamily.HashBased],
-        role: 'Signature',
-        detail: 'SPHINCS+ (SLH-DSA / FIPS 205).',
-    },
-    [EncryptionTypes.supersphincs]: {
-        families: [EncryptionFamily.HashBased, EncryptionFamily.Classical],
-        role: 'Signature',
-        detail: 'SPHINCS+ wrapped with Ed25519 / SHA-512.',
-    },
-    [EncryptionTypes.superdilithium]: {
-        families: [EncryptionFamily.Lattice, EncryptionFamily.Classical],
-        role: 'Signature',
-        detail: 'Dilithium wrapped with Ed25519.',
-    },
-    [EncryptionTypes.hpkeJs]: {
-        families: [EncryptionFamily.Classical],
-        role: 'Hybrid PKE',
-        detail: 'HPKE (RFC 9180) — X25519 + HKDF + AES-GCM.',
-    },
-    [EncryptionTypes.hqc]: {
-        families: [EncryptionFamily.CodeBased],
-        role: 'KEM',
-        detail: 'HQC-256 — quasi-cyclic codes; NIST round-4 backup KEM (selected 2025).',
     },
     [EncryptionTypes.frodokem]: {
         families: [EncryptionFamily.Lattice],
         role: 'KEM',
+        purpose: 'encryption',
         detail: 'FrodoKEM-976-AES — plain LWE (no ring/module structure); ISO standard.',
+    },
+    [EncryptionTypes.hqc]: {
+        families: [EncryptionFamily.CodeBased],
+        role: 'KEM',
+        purpose: 'encryption',
+        detail: 'HQC-256 — quasi-cyclic codes; NIST round-4 backup KEM (selected 2025).',
+    },
+    [EncryptionTypes.mceliece]: {
+        families: [EncryptionFamily.CodeBased],
+        role: 'KEM',
+        purpose: 'encryption',
+        detail: 'Classic McEliece, binary Goppa codes.',
+    },
+    [EncryptionTypes.hpkeJs]: {
+        families: [EncryptionFamily.Classical],
+        role: 'Hybrid PKE',
+        purpose: 'encryption',
+        detail: 'HPKE (RFC 9180) — P-256 ECDH + HKDF + AES-GCM.',
+        disabledReason: "Disabled: P-256 ECDH is broken by Shor's algorithm on a large quantum computer.",
+    },
+    [EncryptionTypes.dilithiumCrystals]: {
+        families: [EncryptionFamily.Lattice],
+        role: 'Signature',
+        purpose: 'authentication',
+        detail: 'Module-LWE / Module-SIS (ML-DSA / FIPS 204). Always on.',
+        alwaysOn: true,
+    },
+    [EncryptionTypes.falcon]: {
+        families: [EncryptionFamily.Lattice],
+        role: 'Signature',
+        purpose: 'authentication',
+        detail: 'NTRU lattice, fast-Fourier sampling (FN-DSA / FIPS 206 draft).',
     },
     [EncryptionTypes.mayo]: {
         families: [EncryptionFamily.Multivariate],
         role: 'Signature',
+        purpose: 'authentication',
         detail: 'MAYO-5 — UOV-based multivariate signature; NIST additional-signatures round.',
+    },
+    [EncryptionTypes.superdilithium]: {
+        families: [EncryptionFamily.Lattice, EncryptionFamily.Classical],
+        role: 'Signature',
+        purpose: 'authentication',
+        detail: 'Dilithium + Ed25519 in one signature. The Ed25519 half is quantum-breakable; the Dilithium half is not.',
+    },
+    [EncryptionTypes.sphincs]: {
+        families: [EncryptionFamily.HashBased],
+        role: 'Signature',
+        purpose: 'authentication',
+        detail: 'SPHINCS+ (SLH-DSA / FIPS 205). Relies only on hash functions.',
+    },
+    [EncryptionTypes.supersphincs]: {
+        families: [EncryptionFamily.HashBased, EncryptionFamily.Classical],
+        role: 'Signature',
+        purpose: 'authentication',
+        detail: 'SPHINCS+ + Ed25519 in one signature. The Ed25519 half is quantum-breakable; the SPHINCS+ half is not.',
     },
 };
 
-// Full ordered list used to render the families panel — including ones the
-// project does not yet implement, so missing sectors are visible at a glance.
+// Why a family has nothing in a section, so an empty card explains itself.
+const emptyFamilyNotes: Record<AlgorithmPurpose, Partial<Record<EncryptionFamily, string>>> = {
+    encryption: {
+        [EncryptionFamily.HashBased]: 'Hash functions can only build signatures — there is no practical hash-based public-key encryption.',
+        [EncryptionFamily.Multivariate]: 'No multivariate encryption scheme has survived cryptanalysis; the family is only used for signatures.',
+        [EncryptionFamily.IsogenyBased]: 'SIKE, the isogeny KEM, was broken classically in 2022. Nothing safe to add.',
+    },
+    authentication: {
+        [EncryptionFamily.CodeBased]: 'Code-based signatures (CROSS, LESS) are still NIST candidates; not implemented.',
+        [EncryptionFamily.IsogenyBased]: 'SQIsign is still a NIST candidate; not implemented.',
+    },
+};
+
 export const allEncryptionFamilies: EncryptionFamily[] = [
     EncryptionFamily.Lattice,
-    EncryptionFamily.Multivariate,
-    EncryptionFamily.HashBased,
     EncryptionFamily.CodeBased,
+    EncryptionFamily.HashBased,
+    EncryptionFamily.Multivariate,
     EncryptionFamily.IsogenyBased,
     EncryptionFamily.Classical,
 ];
 
+export type AlgorithmStatus = 'active' | 'inactive' | 'disabled';
+
+export interface AlgorithmEntry {
+    type: EncryptionTypes;
+    label: string;
+    role: EncryptionRole;
+    detail?: string;
+    costHint: string;
+    // Tier that first includes the algorithm; null when it is in no tier (disabled).
+    tier: EncryptionDuration | null;
+    status: AlgorithmStatus;
+    alwaysOn: boolean;
+}
+
 export interface FamilyCoverageEntry {
     family: EncryptionFamily;
     meta: FamilyMeta;
-    algorithms: { type: EncryptionTypes; label: string; role: EncryptionRole; detail?: string }[];
+    algorithms: AlgorithmEntry[];
+    activeCount: number;
+    emptyNote?: string;
+}
+
+function tierOf(purpose: AlgorithmPurpose, type: EncryptionTypes): EncryptionDuration | null {
+    const mappings: Record<EncryptionDuration, readonly EncryptionTypes[]> =
+        purpose === 'encryption' ? encryptionDurationMappings : authenticationDurationMappings;
+    return allDurations.find((tier) => mappings[tier].includes(type)) ?? null;
 }
 
 /**
- * Compute, for the chosen duration tier, which families the cascade hits and
- * which ones are not represented at all. Tiers are cumulative (Medium = Fast +
- * Medium, etc.) — same shape as `encryptionDurationMappings`.
+ * Every family with every algorithm of the given purpose, marked active when
+ * the chosen tier includes it. Tiers are cumulative (Medium = Fast + Medium …).
  */
-export function getFamilyCoverageForDuration(duration: EncryptionDuration): FamilyCoverageEntry[] {
-    const types: EncryptionTypes[] = [];
-    for (const tier of [
-        EncryptionDuration.Fast,
-        EncryptionDuration.Medium,
-        EncryptionDuration.High,
-        EncryptionDuration.UltraHigh,
-    ]) {
-        if (tier > duration) break;
-        types.push(...encryptionDurationMappings[tier]);
-    }
+export function getFamilyCoverage(purpose: AlgorithmPurpose, duration: EncryptionDuration): FamilyCoverageEntry[] {
+    const types = (Object.keys(algorithmFamilies).map(Number) as EncryptionTypes[]).filter((t) => algorithmFamilies[t].purpose === purpose);
 
     return allEncryptionFamilies.map((family) => {
         const algorithms = types
             .filter((t) => algorithmFamilies[t].families.includes(family))
-            .map((t) => ({
-                type: t,
-                label: getTextForEncriptionType(t),
-                role: algorithmFamilies[t].role,
-                detail: algorithmFamilies[t].detail,
-            }));
-        return { family, meta: encryptionFamilyMeta[family], algorithms };
+            .map((t): AlgorithmEntry => {
+                const info = algorithmFamilies[t];
+                const tier = info.disabledReason ? null : tierOf(purpose, t);
+                const status: AlgorithmStatus = tier === null ? 'disabled' : tier <= duration ? 'active' : 'inactive';
+                return {
+                    type: t,
+                    label: getTextForEncriptionType(t),
+                    role: info.role,
+                    detail: info.disabledReason ?? info.detail,
+                    costHint: algorithmCostHint[t],
+                    tier,
+                    status,
+                    alwaysOn: Boolean(info.alwaysOn),
+                };
+            })
+            .sort((a, b) => (a.tier ?? Infinity) - (b.tier ?? Infinity));
+        return {
+            family,
+            meta: encryptionFamilyMeta[family],
+            algorithms,
+            activeCount: algorithms.filter((a) => a.status === 'active').length,
+            emptyNote: algorithms.length === 0 ? emptyFamilyNotes[purpose][family] : undefined,
+        };
     });
 }

@@ -61,7 +61,7 @@ There is no persistence. Restart the server and every room is gone — appropria
 
 Both clients use bounded socket.io reconnection (5 attempts). After a reconnect the sender re-emits `CreateRoom`/`CreateRoomCode`/`JoinRoom`; `CreateRoom` adopts receivers still in the channel and re-sends `UserConnected` for each so the sender rebuilds their WebRTC peers. A reconnected receiver re-sends `JoinRoom` with its code (rejected if the code expired meanwhile). While disconnected, the sender's Send button is disabled.
 
-A page refresh on the sender side is treated like a fresh connection — the new socket has a different `socket.id`, so the old room (with the dead `senderId`) is evicted by `CreateRoom`'s ghost-cleanup. The Dilithium signing key survives the refresh via `sessionStorage`, so the fingerprint in the URL stays valid.
+A page refresh on the sender side is treated like a fresh connection — the new socket has a different `socket.id`, so the old room (with the dead `senderId`) is evicted by `CreateRoom`'s ghost-cleanup. The signing keys and authentication tier survive the refresh via `sessionStorage`, so the fingerprint in the URL stays valid.
 
 ## Room-state UI
 

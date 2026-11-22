@@ -1,11 +1,12 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { FILE_CHUNK_BYTES, FILE_MAX_CIPHERTEXT_BYTES } from '~/constants/transportLimits';
-import { getDilithium } from '~/utils/encryption/cryptoLazy';
+import { EncryptionTypes } from '~/enums/encryptionTypes';
+import { generateSignerKey } from '~/utils/encryption/signatures';
 import {
     expectedChunkLength,
-    fingerprintBytesForPublicKey,
+    fingerprintBytesForIdentity,
     packForWire,
-    type SignerKeys,
+    type SigningIdentity,
     unpackFromWire,
     validateFileMeta,
 } from './payload';
@@ -13,31 +14,58 @@ import {
 const payload = { encryptedData: new Uint8Array([1, 2, 3]), layers: [{ type: 1 }] };
 const context = { roomId: 'room', keysDigest: 'digest' };
 
+// Edits the JSON envelope the way an attacker relaying it could.
+function tamper(wire: string, edit: (envelope: { signers: unknown[]; signatures: unknown[] }) => void): string {
+    const envelope = JSON.parse(wire);
+    edit(envelope);
+    return JSON.stringify(envelope);
+}
+
 describe('signed wire format', () => {
-    let signer: SignerKeys;
+    let identity: SigningIdentity;
     let fingerprint: Uint8Array;
 
     beforeAll(async () => {
-        signer = (await (await getDilithium()).keyPair()) as SignerKeys;
-        fingerprint = await fingerprintBytesForPublicKey(signer.publicKey);
+        identity = await Promise.all(
+            ([EncryptionTypes.dilithiumCrystals, EncryptionTypes.falcon, EncryptionTypes.mayo] as const).map((t) => generateSignerKey(t)),
+        );
+        fingerprint = await fingerprintBytesForIdentity(identity);
     }, 60_000);
 
-    it('accepts a payload signed by the pinned key and bound to this room and these keys', async () => {
-        const wire = await packForWire(payload, signer, context);
+    it('accepts a payload signed by every key of the pinned identity and bound to this room and these keys', async () => {
+        const wire = await packForWire(payload, identity, context);
         const result = await unpackFromWire(wire, fingerprint, context);
         expect(result.ok && result.payload.encryptedData).toEqual(payload.encryptedData);
+        expect(result.ok && result.signers).toEqual([EncryptionTypes.dilithiumCrystals, EncryptionTypes.falcon, EncryptionTypes.mayo]);
     });
 
     it('rejects a payload made for another room or another receiver', async () => {
-        const wire = await packForWire(payload, signer, context);
+        const wire = await packForWire(payload, identity, context);
         expect(await unpackFromWire(wire, fingerprint, { ...context, roomId: 'other' })).toEqual({ ok: false, reason: 'wrong-room' });
         expect(await unpackFromWire(wire, fingerprint, { ...context, keysDigest: 'other' })).toEqual({ ok: false, reason: 'wrong-recipient' });
     });
 
-    it('rejects a payload signed by a key other than the pinned one', async () => {
-        const wire = await packForWire(payload, signer, context);
+    it('rejects a payload signed by an identity other than the pinned one', async () => {
+        const wire = await packForWire(payload, identity, context);
         const otherFingerprint = fingerprint.map((b) => b ^ 0xff);
         expect(await unpackFromWire(wire, otherFingerprint, context)).toEqual({ ok: false, reason: 'fingerprint-mismatch' });
+    });
+
+    it('rejects a payload with a signer stripped, so the identity cannot be downgraded', async () => {
+        const wire = await packForWire(payload, identity, context);
+        const stripped = tamper(wire, (envelope) => {
+            envelope.signers.splice(1, 1);
+            envelope.signatures.splice(1, 1);
+        });
+        expect(await unpackFromWire(stripped, fingerprint, context)).toEqual({ ok: false, reason: 'fingerprint-mismatch' });
+    });
+
+    it('rejects a payload where any one signature does not verify', async () => {
+        const wire = await packForWire(payload, identity, context);
+        const forged = tamper(wire, (envelope) => {
+            envelope.signatures[2] = envelope.signatures[1];
+        });
+        expect(await unpackFromWire(forged, fingerprint, context)).toEqual({ ok: false, reason: 'signature-invalid' });
     });
 
     it('rejects unsigned payloads, which the server could otherwise forge', async () => {

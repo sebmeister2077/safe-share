@@ -73,7 +73,7 @@ Checks worth doing after relevant changes:
 | Lint | `npx eslint "src/**/*.ts*"` — warnings are pre-existing; errors must be 0. `npm run lint` always exits 0, don't rely on it | `npm run lint` (applies fixes) |
 | Audit | `npm audit --omit=dev --audit-level=high` | same |
 
-Existing suites: `receiverAuth.test.ts` (MAC), `payload.test.ts` (signed wire format, context binding, file metadata), `securityHeaders.test.ts` (CSP); `gateway.spec.ts` (join codes, room/role scoping, reconnect re-announce), `abuse-control.service.spec.ts` (client IP). Dilithium keygen runs in Vitest, so prefer real signatures over mocks.
+Existing suites: `receiverAuth.test.ts` (MAC), `payload.test.ts` (multi-signature wire format incl. signer stripping, context binding, file metadata), `securityHeaders.test.ts` (CSP); `gateway.spec.ts` (join codes, room/role scoping, reconnect re-announce), `abuse-control.service.spec.ts` (client IP). Dilithium, Falcon and MAYO keygen/signing run in Vitest, so prefer real signatures over mocks (SPHINCS+ also works but takes ~5 s per signature).
 
 ## CI and deployment
 

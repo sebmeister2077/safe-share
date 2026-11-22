@@ -2,18 +2,19 @@
 // The same string can be sent over a WebRTC data channel or relayed through the
 // WebSocket server, so the receiver only needs a single parsing path.
 
-import { getDilithium } from '~/utils/encryption/cryptoLazy';
 import { FILE_CHUNK_BYTES, FILE_MAX_BYTES, FILE_MAX_CIPHERTEXT_BYTES } from '~/constants/transportLimits';
+import { EncryptionTypes, isSignatureAlgorithm, type SignatureAlgorithm } from '~/enums/encryptionTypes';
+import { type EncryptionDuration } from '~/enums/encryptionDuration';
+import { type SignerKey, signDetached, verifyDetached } from '~/utils/encryption/signatures';
 
 export type WirePayload = {
     encryptedData: Uint8Array;
     layers: Array<Record<string, unknown>>;
 };
 
-export type SignerKeys = {
-    publicKey: Uint8Array;
-    privateKey: Uint8Array;
-};
+// The sender's identity for a room: one keypair per selected signature scheme.
+export type SigningIdentity = SignerKey[];
+export type SignerPublicKey = { type: SignatureAlgorithm; publicKey: Uint8Array };
 
 function toBase64(bytes: Uint8Array): string {
     let binary = '';
@@ -60,19 +61,39 @@ export function deserializePayload(serialized: string): WirePayload {
     });
 }
 
-// 16-byte SHA-256 prefix is enough to uniquely identify a public key for OOB
-// comparison while keeping the URL short.
-export async function fingerprintForPublicKey(publicKey: Uint8Array): Promise<string> {
-    const digest = await crypto.subtle.digest('SHA-256', publicKey as BufferSource);
-    return toBase64Url(new Uint8Array(digest).slice(0, 16));
+const IDENTITY_LABEL = new TextEncoder().encode('safe-file-share/signing-identity/v1');
+
+// Canonical, order-independent encoding of every signer's type and public key.
+// The fingerprint commits to the whole set, so a signer cannot be dropped or
+// swapped without changing it.
+function encodeIdentity(signers: SignerPublicKey[]): Uint8Array {
+    const sorted = [...signers].sort((a, b) => a.type - b.type);
+    const size = IDENTITY_LABEL.length + 1 + sorted.reduce((sum, s) => sum + 5 + s.publicKey.length, 0);
+    const out = new Uint8Array(size);
+    const view = new DataView(out.buffer);
+    out.set(IDENTITY_LABEL, 0);
+    let offset = IDENTITY_LABEL.length;
+    out[offset++] = sorted.length;
+    for (const signer of sorted) {
+        out[offset++] = signer.type;
+        view.setUint32(offset, signer.publicKey.length);
+        offset += 4;
+        out.set(signer.publicKey, offset);
+        offset += signer.publicKey.length;
+    }
+    return out;
 }
 
-// Same digest as `fingerprintForPublicKey` but exposes the raw 16 bytes so
-// callers can render the fingerprint in alternate human-friendly formats
-// (numeric for voice readout, Crockford base32 for short alphanumeric, etc.).
-export async function fingerprintBytesForPublicKey(publicKey: Uint8Array): Promise<Uint8Array> {
-    const digest = await crypto.subtle.digest('SHA-256', publicKey as BufferSource);
+// 16-byte SHA-256 prefix is enough to uniquely identify a signing identity
+// for OOB comparison while keeping the URL short. The raw bytes let callers
+// render it as digits or Crockford base32 too.
+export async function fingerprintBytesForIdentity(signers: SignerPublicKey[]): Promise<Uint8Array> {
+    const digest = await crypto.subtle.digest('SHA-256', encodeIdentity(signers) as BufferSource);
     return new Uint8Array(digest).slice(0, 16);
+}
+
+export async function fingerprintForIdentity(signers: SignerPublicKey[]): Promise<string> {
+    return toBase64Url(await fingerprintBytesForIdentity(signers));
 }
 
 // Reverses the base64url canonical fingerprint (the form used in the URL) back
@@ -210,12 +231,12 @@ export function parseFingerprint(input: string, format: FingerprintFormat): Uint
     }
 }
 
-// Compare a public key's full fingerprint against an expected prefix. The
+// Compare an identity's full fingerprint against an expected prefix. The
 // expected bytes can be a partial prefix (8 bytes for numeric, 10 for alpha,
 // 16 for compact) — the comparison is over the leading bytes only, since the
 // shorter forms are deliberate truncations of the same digest.
-async function publicKeyMatchesFingerprintPrefix(publicKey: Uint8Array, expected: Uint8Array): Promise<boolean> {
-    const full = await fingerprintBytesForPublicKey(publicKey);
+async function identityMatchesFingerprintPrefix(signers: SignerPublicKey[], expected: Uint8Array): Promise<boolean> {
+    const full = await fingerprintBytesForIdentity(signers);
     if (expected.length === 0 || expected.length > full.length) return false;
     for (let i = 0; i < expected.length; i++) {
         if (full[i] !== expected[i]) return false;
@@ -223,46 +244,59 @@ async function publicKeyMatchesFingerprintPrefix(publicKey: Uint8Array, expected
     return true;
 }
 
-// Persists the sender's Dilithium signing identity for the current room into
-// `sessionStorage`. Without this, every page reload mints a new keypair (and
-// therefore a new fingerprint), invalidating any URL the user already shared
-// and triggering "fingerprint-mismatch" on the receiver.
-const SIGNING_KEY_PREFIX = 'safe-file-share:signing-key:';
+// Persists the sender's signing keys and chosen authentication tier for the
+// current room into `sessionStorage`. Without this, every page reload mints
+// new keypairs (and therefore a new fingerprint), invalidating any URL the
+// user already shared. Keys for every scheme ever selected are kept, so
+// switching the tier back restores the earlier fingerprint.
+const SIGNING_IDENTITY_PREFIX = 'safe-file-share:signing-identity:';
 
-export function loadSigningKeys(roomId: string): SignerKeys | null {
-    if (typeof sessionStorage === 'undefined') return null;
+export type SignerKeyCache = { tier: EncryptionDuration | null; keys: SignerKey[] };
+
+export function loadSignerKeyCache(roomId: string): SignerKeyCache {
+    const empty: SignerKeyCache = { tier: null, keys: [] };
+    if (typeof sessionStorage === 'undefined') return empty;
     try {
-        const raw = sessionStorage.getItem(SIGNING_KEY_PREFIX + roomId);
-        if (!raw) return null;
-        const parsed = JSON.parse(raw) as { publicKey: string; privateKey: string };
-        return {
-            publicKey: fromBase64(parsed.publicKey),
-            privateKey: fromBase64(parsed.privateKey),
-        };
+        const raw = sessionStorage.getItem(SIGNING_IDENTITY_PREFIX + roomId);
+        if (!raw) return empty;
+        const parsed = JSON.parse(raw) as { tier?: number; keys?: { type: number; publicKey: string; privateKey: string }[] };
+        const keys = (parsed.keys ?? [])
+            .filter((k) => isSignatureAlgorithm(k.type))
+            .map((k) => ({ type: k.type as SignatureAlgorithm, publicKey: fromBase64(k.publicKey), privateKey: fromBase64(k.privateKey) }));
+        return { tier: typeof parsed.tier === 'number' ? (parsed.tier as EncryptionDuration) : null, keys };
     } catch {
-        return null;
+        return empty;
     }
 }
 
-export function saveSigningKeys(roomId: string, keys: SignerKeys): void {
+export function saveSignerKeyCache(roomId: string, cache: SignerKeyCache): void {
     if (typeof sessionStorage === 'undefined') return;
     try {
         sessionStorage.setItem(
-            SIGNING_KEY_PREFIX + roomId,
-            JSON.stringify({ publicKey: toBase64(keys.publicKey), privateKey: toBase64(keys.privateKey) }),
+            SIGNING_IDENTITY_PREFIX + roomId,
+            JSON.stringify({
+                tier: cache.tier,
+                keys: cache.keys.map((k) => ({ type: k.type, publicKey: toBase64(k.publicKey), privateKey: toBase64(k.privateKey) })),
+            }),
         );
     } catch {
         /* quota or private-mode — fall back to ephemeral identity */
     }
 }
 
-// Outer envelope written to the wire. Every transfer is signed: the inner
-// serialized payload is wrapped by a Dilithium signed-message so the receiver
-// can verify authenticity (matching the fingerprint from the room URL or the
-// out-of-band code) and recover the original bytes from `dilithium.open`.
+// Outer envelope written to the wire. Every transfer is signed by every key
+// in the sender's identity (detached signatures over the same `message`
+// bytes). The receiver checks that the signer set hashes to the fingerprint
+// from the room URL or the out-of-band code and that every signature verifies.
 // Unsigned transfers are not supported — without a signature the signalling
 // server, which relays the receiver's public keys, could forge a transfer.
-type SignedWireEnvelope = { signed: true; publicKey: Uint8Array; signedMessage: Uint8Array };
+type SignedWireEnvelope = {
+    signed: true;
+    v: 2;
+    signers: SignerPublicKey[];
+    message: Uint8Array;
+    signatures: Uint8Array[];
+};
 
 // What a transfer is bound to. Signed together with the payload so a valid
 // signature cannot be replayed into another room or onto another receiver.
@@ -278,12 +312,25 @@ function wrapInner(payload: WirePayload, context: WireContext): string {
     } satisfies ContextualInner);
 }
 
-export async function packForWire(payload: WirePayload, signer: SignerKeys, context: WireContext): Promise<string> {
-    const inner = wrapInner(payload, context);
-    const dilithium = await getDilithium();
-    const innerBytes = new TextEncoder().encode(inner);
-    const signedMessage: Uint8Array = await dilithium.sign(innerBytes, signer.privateKey);
-    const envelope: SignedWireEnvelope = { signed: true, publicKey: signer.publicKey, signedMessage };
+export async function packForWire(
+    payload: WirePayload,
+    identity: SigningIdentity,
+    context: WireContext,
+    onSign?: (type: SignatureAlgorithm, index: number, total: number) => void,
+): Promise<string> {
+    const message = new TextEncoder().encode(wrapInner(payload, context));
+    const signatures: Uint8Array[] = [];
+    for (let i = 0; i < identity.length; i++) {
+        onSign?.(identity[i].type, i, identity.length);
+        signatures.push(await signDetached(identity[i], message));
+    }
+    const envelope: SignedWireEnvelope = {
+        signed: true,
+        v: 2,
+        signers: identity.map((k) => ({ type: k.type, publicKey: k.publicKey })),
+        message,
+        signatures,
+    };
     return JSON.stringify(envelope, (_key, value) => {
         if (value instanceof Uint8Array) return { __bin: toBase64(value) };
         return value;
@@ -291,13 +338,13 @@ export async function packForWire(payload: WirePayload, signer: SignerKeys, cont
 }
 
 export type UnpackedWire =
-    | { ok: true; payload: WirePayload }
+    | { ok: true; payload: WirePayload; signers: SignatureAlgorithm[] }
     | {
           ok: false;
           reason: 'downgrade' | 'fingerprint-mismatch' | 'signature-invalid' | 'malformed' | 'wrong-room' | 'wrong-recipient';
       };
 
-function unwrapInner(inner: string, expected: WireContext): UnpackedWire | { ok: true; payload: WirePayload } {
+function unwrapInner(inner: string, expected: WireContext): { ok: true; payload: WirePayload } | Extract<UnpackedWire, { ok: false }> {
     let parsed: Partial<ContextualInner>;
     try {
         parsed = JSON.parse(inner);
@@ -314,11 +361,30 @@ function unwrapInner(inner: string, expected: WireContext): UnpackedWire | { ok:
     }
 }
 
-// Reverses `packForWire`. The wire data MUST be signed and the public key's
-// fingerprint MUST start with `expectedFingerprint` — that's what defeats an
-// active MITM. The expected bytes can be the full 16-byte prefix (URL form) or
-// a shorter prefix (numeric / alpha forms read out-of-band by the user). `expected` is the room id and digest of the public
-// keys this receiver handed out; a payload bound to anything else is rejected.
+// Signer list from the wire: known signature schemes only, no duplicates, and
+// always including Dilithium (the base signature the sender always adds).
+function parseSigners(raw: unknown): SignerPublicKey[] | null {
+    if (!Array.isArray(raw) || raw.length === 0) return null;
+    const seen = new Set<SignatureAlgorithm>();
+    const signers: SignerPublicKey[] = [];
+    for (const entry of raw as unknown[]) {
+        if (!entry || typeof entry !== 'object') return null;
+        const { type, publicKey } = entry as { type?: unknown; publicKey?: unknown };
+        if (!isSignatureAlgorithm(type) || seen.has(type) || !(publicKey instanceof Uint8Array)) return null;
+        seen.add(type);
+        signers.push({ type, publicKey });
+    }
+    return seen.has(EncryptionTypes.dilithiumCrystals) ? signers : null;
+}
+
+// Reverses `packForWire`. The wire data MUST be signed, the signer set's
+// fingerprint MUST start with `expectedFingerprint`, and EVERY signer's
+// signature must verify — that's what defeats an active MITM, and since the
+// fingerprint covers the whole set a signer can't be stripped to downgrade.
+// The expected bytes can be the full 16-byte prefix (URL form) or a shorter
+// prefix (numeric / alpha forms read out-of-band by the user). `expected` is
+// the room id and digest of the public keys this receiver handed out; a
+// payload bound to anything else is rejected.
 export async function unpackFromWire(
     serialized: string,
     expectedFingerprint: Uint8Array,
@@ -340,27 +406,33 @@ export async function unpackFromWire(
 
     if (!outer.signed) return { ok: false, reason: 'downgrade' };
 
-    const publicKey = outer.publicKey as Uint8Array | undefined;
-    const signedMessage = outer.signedMessage as Uint8Array | undefined;
-    if (!(publicKey instanceof Uint8Array) || !(signedMessage instanceof Uint8Array)) {
+    const signers = parseSigners(outer.signers);
+    const message = outer.message as Uint8Array | undefined;
+    const signatures = outer.signatures as unknown;
+    if (
+        outer.v !== 2 ||
+        !signers ||
+        !(message instanceof Uint8Array) ||
+        !Array.isArray(signatures) ||
+        signatures.length !== signers.length ||
+        !signatures.every((s) => s instanceof Uint8Array)
+    ) {
         return { ok: false, reason: 'malformed' };
     }
 
-    if (!(await publicKeyMatchesFingerprintPrefix(publicKey, expectedFingerprint))) {
+    if (!(await identityMatchesFingerprintPrefix(signers, expectedFingerprint))) {
         return { ok: false, reason: 'fingerprint-mismatch' };
     }
 
-    const dilithium = await getDilithium();
-    let opened: Uint8Array;
-    try {
-        opened = await dilithium.open(signedMessage, publicKey);
-    } catch {
-        return { ok: false, reason: 'signature-invalid' };
+    for (let i = 0; i < signers.length; i++) {
+        if (!(await verifyDetached(signers[i].type, signatures[i] as Uint8Array, message, signers[i].publicKey))) {
+            return { ok: false, reason: 'signature-invalid' };
+        }
     }
-    if (!opened) return { ok: false, reason: 'signature-invalid' };
 
-    const unwrapped = unwrapInner(new TextDecoder().decode(opened), expected);
-    return unwrapped;
+    const unwrapped = unwrapInner(new TextDecoder().decode(message), expected);
+    if (!unwrapped.ok) return unwrapped;
+    return { ok: true, payload: unwrapped.payload, signers: signers.map((s) => s.type) };
 }
 
 // =====================================================================
@@ -479,7 +551,7 @@ export async function sha256Hex(bytes: Uint8Array): Promise<string> {
 
 // Treat a `WirePayload`-like JSON object as the inner payload for `packForWire`.
 // Used by the file-meta and file-end envelopes — they piggyback on the same
-// signing path the text payload uses so a single Dilithium key signs every
+// signing path the text payload uses so one signing identity signs every
 // frame in a transfer (sender identity is one fingerprint per room URL).
 export function packMetadataAsPayload(meta: Record<string, unknown>): WirePayload {
     return { encryptedData: new Uint8Array(0), layers: [meta] };

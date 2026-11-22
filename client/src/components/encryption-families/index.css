@@ -146,40 +146,118 @@
     line-height: 1.4;
 }
 
+.family__note {
+    margin: 0;
+    font-size: 0.74rem;
+    color: var(--warn);
+    line-height: 1.4;
+}
+
 .family__algos {
     list-style: none;
     margin: 4px 0 0;
     padding: 0;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 6px;
 }
 
-.family__algo {
+.algo {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
     gap: 6px;
     font-size: 0.78rem;
+    padding: 4px 6px;
+    border-radius: 6px;
 }
 
-.family__algo-name {
+.algo--active {
+    background: rgba(52, 211, 153, 0.08);
+}
+
+.algo--inactive {
+    opacity: 0.5;
+}
+
+.algo--disabled {
+    opacity: 0.6;
+}
+
+.algo--disabled .algo__name {
+    text-decoration: line-through;
+}
+
+.algo__name {
     color: var(--text-primary);
     font-weight: 500;
 }
 
-.family__algo-role {
-    font-size: 0.68rem;
+.algo__tier,
+.algo__role,
+.algo__state {
+    font-size: 0.66rem;
     text-transform: uppercase;
     letter-spacing: 0.04em;
-    color: var(--text-secondary);
-    border: 1px solid var(--border-strong);
     border-radius: 999px;
     padding: 1px 6px;
+    border: 1px solid var(--border-strong);
+    color: var(--text-secondary);
 }
 
-.family__algo-detail {
+/* Tier colours: green (Fast) → red (Ultra High). */
+.algo__tier--1 {
+    color: #34d399;
+    border-color: rgba(52, 211, 153, 0.5);
+}
+
+.algo__tier--2 {
+    color: #60a5fa;
+    border-color: rgba(96, 165, 250, 0.5);
+}
+
+.algo__tier--3 {
+    color: #fbbf24;
+    border-color: rgba(251, 191, 36, 0.5);
+}
+
+.algo__tier--4 {
+    color: #f87171;
+    border-color: rgba(248, 113, 113, 0.5);
+}
+
+.algo__tier--off {
+    color: var(--text-muted);
+}
+
+.algo__state {
+    border-style: dashed;
+}
+
+.algo__state--active {
+    color: var(--success);
+    border-color: currentColor;
+    border-style: solid;
+}
+
+.algo__state--disabled {
+    color: var(--warn);
+    border-color: currentColor;
+}
+
+.algo__cost {
+    margin-left: auto;
+    font-size: 0.7rem;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.algo__detail {
     flex-basis: 100%;
     color: var(--text-muted);
     font-size: 0.72rem;
+}
+
+.algo--disabled .algo__detail {
+    color: var(--warn);
 }

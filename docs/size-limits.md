@@ -20,7 +20,7 @@ The client constants live in [`client/src/constants/transportLimits.ts`](../clie
 
 The relay path has to fit inside the engine.io socket frame, which is configured for 16 MB on the server. Past that, socket.io silently drops the emit and the sender hangs.
 
-A 1 MB plaintext through the cascade typically lands around 1.5–2 MB ciphertext (each KEM layer adds an IV plus a small ciphertext header). Wrapped in JSON with all `Uint8Array` values base64-encoded, it inflates to roughly 2.5–3 MB on the wire. The signed envelope adds a fixed overhead (Dilithium signature + serialized public key, on the order of 5 KB).
+A 1 MB plaintext through the cascade typically lands around 1.5–2 MB ciphertext (each KEM layer adds an IV plus a small ciphertext header). Wrapped in JSON with all `Uint8Array` values base64-encoded, it inflates to roughly 2.5–3 MB on the wire. The signed envelope adds a fixed overhead that depends on the authentication tier: about 20 KB of base64-encoded signatures and public keys at Fast (Dilithium + Falcon + MAYO), plus ~40 KB per SPHINCS+ / superSPHINCS signature on High and Ultra High.
 
 The 3 MB wire cap therefore comfortably accommodates a 1 MB plaintext at every tier and leaves ~13 MB of headroom inside the 16 MB engine.io ceiling. That headroom is reserved for the Classic McEliece public-key bundle (≈1.3 MB raw) sent on `SendPublicRequestKey` during the high tiers — that emit is **not** size-capped because it is a one-shot key exchange the protocol depends on.
 

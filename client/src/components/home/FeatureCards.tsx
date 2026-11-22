@@ -3,11 +3,11 @@ import { component$ } from '@builder.io/qwik';
 const features = [
     {
         title: 'Post-quantum cascade',
-        body: 'Kyber, NTRU, HPKE, Falcon and SuperDilithium layered on every send. Higher tiers add Dilithium, Classic McEliece, and SPHINCS+.',
+        body: 'Kyber, NTRU and FrodoKEM encrypt every send, with their secrets combined. Higher tiers add HQC and Classic McEliece from the code-based family.',
     },
     {
-        title: 'Signed at rest',
-        body: 'Each transfer is signed; the public-key fingerprint travels in the URL so the receiver can confirm the sender end-to-end.',
+        title: 'Multi-signature sender identity',
+        body: 'Each transfer is signed with Dilithium, Falcon and MAYO (optionally SPHINCS+); the fingerprint of all keys travels in the URL so the receiver can confirm the sender end-to-end.',
     },
     {
         title: 'Browser-only crypto',

@@ -1,52 +1,62 @@
 import { component$ } from '@builder.io/qwik';
-import { EncryptionDuration, encryptionDurationEstimates, encryptionDurationMappings } from '~/enums/encryptionDuration';
-import { getTextForEncriptionType } from '~/enums/encryptionTypes';
+import {
+    allDurations,
+    authenticationDurationMappings,
+    durationLabels,
+    type EncryptionDuration,
+    encryptionDurationEstimates,
+    encryptionDurationMappings,
+    formatSigningCost,
+    signingCostMs,
+} from '~/enums/encryptionDuration';
+import { type EncryptionTypes, getTextForEncriptionType } from '~/enums/encryptionTypes';
 
-const tiers: { id: EncryptionDuration; label: string }[] = [
-    { id: EncryptionDuration.Fast, label: 'Fast' },
-    { id: EncryptionDuration.Medium, label: 'Medium' },
-    { id: EncryptionDuration.High, label: 'High' },
-    { id: EncryptionDuration.UltraHigh, label: 'Ultra High' },
-];
-
-// Cumulative algorithm list per tier so each row shows the *total* cascade,
-// not just what that tier adds.
-function algorithmsFor(target: EncryptionDuration): string[] {
-    const out: string[] = [];
-    for (const tier of [EncryptionDuration.Fast, EncryptionDuration.Medium, EncryptionDuration.High, EncryptionDuration.UltraHigh]) {
-        if (tier > target) break;
-        for (const t of encryptionDurationMappings[tier]) out.push(getTextForEncriptionType(t));
-    }
-    return out;
+// Cumulative algorithm list per tier so each row shows the *total* set, not
+// just what that tier adds.
+function algorithmsFor(mappings: Record<EncryptionDuration, readonly EncryptionTypes[]>, target: EncryptionDuration): string[] {
+    return allDurations.filter((tier) => tier <= target).flatMap((tier) => mappings[tier].map(getTextForEncriptionType));
 }
 
 export default component$(() => {
     return (
         <section class="flex flex-col gap-3">
             <h2 class="text-base font-medium">Strength tiers</h2>
+            <p class="text-sm opacity-70">
+                Encryption and sender authentication are picked separately. Encryption keeps the contents secret; signatures prove who sent
+                them.
+            </p>
             <div class="overflow-x-auto rounded-lg border border-white/10 bg-white/5">
                 <table class="w-full border-collapse text-left text-sm">
                     <thead class="bg-white/5 text-xs uppercase tracking-wide opacity-70">
                         <tr>
                             <th class="px-4 py-3 font-medium">Tier</th>
+                            <th class="px-4 py-3 font-medium">Encryption</th>
                             <th class="px-4 py-3 font-medium">Wall clock</th>
-                            <th class="px-4 py-3 font-medium">Cascade</th>
+                            <th class="px-4 py-3 font-medium">Sender signatures</th>
+                            <th class="px-4 py-3 font-medium">Signing per send</th>
                         </tr>
                     </thead>
                     <tbody>
-                        {tiers.map((tier) => (
-                            <tr key={tier.id} class="border-t border-white/10 align-top">
-                                <td class="px-4 py-3 font-medium">{tier.label}</td>
-                                <td class="px-4 py-3 opacity-80">{encryptionDurationEstimates[tier.id]}</td>
-                                <td class="px-4 py-3 opacity-80">{algorithmsFor(tier.id).join(' · ')}</td>
-                            </tr>
-                        ))}
+                        {allDurations.map((tier) => {
+                            const addsEncryption = encryptionDurationMappings[tier].length > 0;
+                            return (
+                                <tr key={tier} class="border-t border-white/10 align-top">
+                                    <td class="px-4 py-3 font-medium">{durationLabels[tier]}</td>
+                                    <td class="px-4 py-3 opacity-80">
+                                        {addsEncryption ? algorithmsFor(encryptionDurationMappings, tier).join(' · ') : '— (not offered)'}
+                                    </td>
+                                    <td class="px-4 py-3 opacity-80">{addsEncryption ? encryptionDurationEstimates[tier] : '—'}</td>
+                                    <td class="px-4 py-3 opacity-80">{algorithmsFor(authenticationDurationMappings, tier).join(' · ')}</td>
+                                    <td class="px-4 py-3 opacity-80">{formatSigningCost(signingCostMs(tier))}</td>
+                                </tr>
+                            );
+                        })}
                     </tbody>
                 </table>
             </div>
             <p class="text-xs opacity-60">
-                Times include the receiver&apos;s keygen plus the sender&apos;s cascade. Classic McEliece dominates High, SPHINCS+ dominates
-                Ultra High.
+                Encryption times include the receiver&apos;s keygen; Classic McEliece dominates High. SPHINCS+ signing dominates High and
+                Ultra High authentication. HPKE (P-256) is disabled because a quantum computer breaks it.
             </p>
         </section>
     );

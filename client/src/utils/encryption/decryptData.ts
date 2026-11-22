@@ -3,62 +3,60 @@ import { type MakeConditionalType } from '~/models/UtilityTypes';
 import { SUBTLE_ENCRYPTION_ALGORITHM } from './encryptData';
 import { $ } from '@builder.io/qwik';
 import {
-    getDilithium,
-    getFalcon,
     getHpkeSuite,
     getKyber1024,
     getLiboqs,
     getMceliece,
     getNtru,
-    getSphincs,
-    getSuperDilithium,
-    getSuperSphincs,
 } from './cryptoLazy';
 import { deriveCombinedKemKeys, isCombinerKemType, kemDecapsulate } from './kemCombiner';
 
 type ExtraData =
-    | MakeConditionalType<
-        { publicKey: Uint8Array },
-        | EncryptionTypes.sphincs
-        | EncryptionTypes.supersphincs
-        | EncryptionTypes.superdilithium
-        | EncryptionTypes.falcon
-        | EncryptionTypes.dilithiumCrystals
-        | EncryptionTypes.mayo
-    >
     | MakeConditionalType<{ privateKey: CryptoKey; enc: Uint8Array }, EncryptionTypes.hpkeJs>
     | MakeConditionalType<
         { privateKey: Uint8Array; cypherText: Uint8Array; iv: Uint8Array },
         EncryptionTypes.ntru | EncryptionTypes.crystalsKyber | EncryptionTypes.mceliece | EncryptionTypes.hqc | EncryptionTypes.frodokem
     >;
+
+// Turns the sender's layer descriptors (innermost first) into decrypt options
+// (outermost first) paired with this receiver's private keys. Returns null for
+// any layer that isn't a KEM/HPKE layer this receiver holds a key for — e.g. a
+// signature "layer" from an older sender, which carries no confidentiality.
+export function buildDecryptOptions(layers: unknown[], privateKeys: Record<number, unknown>): ExtraData[] | null {
+    const options: ExtraData[] = [];
+    for (const raw of [...layers].reverse()) {
+        if (!raw || typeof raw !== 'object') return null;
+        const layer = raw as { type?: unknown; enc?: unknown; cypherText?: unknown; iv?: unknown };
+        const privateKey = privateKeys[layer.type as number];
+        if (!privateKey) return null;
+        switch (layer.type) {
+            case EncryptionTypes.hpkeJs:
+                if (!(layer.enc instanceof Uint8Array)) return null;
+                options.push({ type: layer.type, enc: new Uint8Array(layer.enc), privateKey: privateKey as CryptoKey });
+                break;
+            case EncryptionTypes.ntru:
+            case EncryptionTypes.crystalsKyber:
+            case EncryptionTypes.mceliece:
+            case EncryptionTypes.hqc:
+            case EncryptionTypes.frodokem:
+                if (!(layer.cypherText instanceof Uint8Array) || !(layer.iv instanceof Uint8Array)) return null;
+                options.push({
+                    type: layer.type,
+                    cypherText: new Uint8Array(layer.cypherText),
+                    iv: new Uint8Array(layer.iv),
+                    privateKey: privateKey as Uint8Array,
+                });
+                break;
+            default:
+                return null;
+        }
+    }
+    return options;
+}
+
 export const decryptData = $(async function (data: Uint8Array, opts: ExtraData): Promise<Uint8Array | null> {
     try {
         switch (opts.type) {
-            case EncryptionTypes.sphincs: {
-                const { publicKey } = opts;
-                const sphincs = await getSphincs();
-                return await sphincs.open(data, publicKey);
-            }
-            case EncryptionTypes.supersphincs: {
-                const { publicKey } = opts;
-                const superSphincs = await getSuperSphincs();
-                return await superSphincs.open(data, publicKey);
-            }
-            case EncryptionTypes.superdilithium: {
-                const { publicKey } = opts;
-                const superDilithium = await getSuperDilithium();
-                return await superDilithium.open(data, publicKey);
-            }
-            case EncryptionTypes.falcon: {
-                const { publicKey } = opts;
-                const falcon = await getFalcon();
-                return await falcon.open(data, publicKey);
-            }
-            case EncryptionTypes.dilithiumCrystals: {
-                const { publicKey } = opts;
-                const dilithium = await getDilithium();
-                return await dilithium.open(data, publicKey);
-            }
             case EncryptionTypes.hpkeJs: {
                 const { privateKey, enc } = opts;
                 const suite = await getHpkeSuite();
@@ -148,24 +146,6 @@ export const decryptData = $(async function (data: Uint8Array, opts: ExtraData):
                     const key = await crypto.subtle.importKey('raw', aesKeyBytes, algorithm, false, ['decrypt']);
                     const encryptedData = await crypto.subtle.decrypt(algorithm, key, data as BufferSource);
                     return new Uint8Array(encryptedData);
-                } finally {
-                    inst.destroy();
-                }
-            }
-            case EncryptionTypes.mayo: {
-                const { publicKey } = opts;
-                if (data.byteLength < 4) return null;
-                const sigLen = new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(0, true);
-                if (sigLen + 4 > data.byteLength) return null;
-                const signature = data.subarray(4, 4 + sigLen);
-                const message = data.subarray(4 + sigLen);
-                const oqs = await getLiboqs();
-                const inst = await oqs.createMAYO5();
-                try {
-                    if (!inst.verify(message, signature, publicKey)) return null;
-                    // Return a freshly-allocated copy so callers can't accidentally
-                    // mutate the envelope buffer through the returned slice.
-                    return new Uint8Array(message);
                 } finally {
                     inst.destroy();
                 }

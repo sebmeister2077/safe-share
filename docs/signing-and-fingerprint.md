@@ -1,18 +1,31 @@
 # Signing and fingerprint
 
-Encryption alone protects the secrecy of the payload, not the identity of the sender. A network attacker who controls the URL or the signaling channel can swap their own public key in and read the receiver's traffic. The Dilithium signature + out-of-band fingerprint defends against that.
+Encryption alone protects the secrecy of the payload, not the identity of the sender. A network attacker who controls the URL or the signaling channel can swap their own public key in and read the receiver's traffic. A multi-algorithm signature + out-of-band fingerprint defends against that.
+
+Signature schemes cannot encrypt, so this is where every signature algorithm in the project is used: Dilithium, Falcon, MAYO, superDilithium, SPHINCS+ and superSPHINCS. They are **not** layers of the encryption cascade.
 
 ## Sender identity
 
-On mount, the sender browser:
+The sender picks an **authentication strength** on the share page (separate from the encryption strength). Tiers are cumulative ([`authenticationDurationMappings`](../client/src/enums/encryptionDuration.ts)):
 
-1. Calls `dilithium.keyPair()` (CRYSTALS-Dilithium, post-quantum signature). About 3 s on first use because of the WASM init.
-2. Persists the keypair in `sessionStorage` under `safe-file-share:signing-key:<roomId>` so a refresh doesn't mint a new identity (which would invalidate any URL the user already shared).
-3. Computes a 16-byte SHA-256 prefix of the public key — this is the **fingerprint**.
+| Tier | Adds | Family | Sign cost (browser, per signature) |
+| --- | --- | --- | --- |
+| Fast | Dilithium (ML-DSA, always on), Falcon, MAYO-5 | lattice, lattice (NTRU), multivariate | < 0.2 s together |
+| Medium | superDilithium (Dilithium + Ed25519) | lattice + classical | ~30 ms |
+| High | SPHINCS+ (SLH-DSA) | hash-based | ~14 s |
+| Ultra High | superSPHINCS (SPHINCS+ + Ed25519) | hash-based + classical | ~14 s |
 
-The fingerprint travels out-of-band — either inside the share URL (compact mode) or read aloud over a separate channel (numeric/alpha modes). The receiver never gets the public key directly; it only checks that the public key in a signed message hashes to the same fingerprint it expects.
+For that tier the sender browser:
 
-The share link is only shown (and the Copy/QR buttons only enabled) once the keypair exists, so every link carries a trust anchor. This document covers the **sender → receiver** direction. The opposite direction — proving to the sender that the public keys it encrypts to came from the receiver holding the link — is the HMAC over the key bundle keyed by the link's `#k` secret; see [security-model.md](security-model.md) (control 3) and `client/src/utils/encryption/receiverAuth.ts`.
+1. Generates one keypair per scheme with [`generateSignerKey`](../client/src/utils/encryption/signatures.ts) (Dilithium ~3 s on first use because of the WASM init; SPHINCS+ ~0.5–1 s).
+2. Persists every generated keypair and the chosen tier in `sessionStorage` under `safe-file-share:signing-identity:<roomId>`, so a refresh — or switching the tier back — restores the same identity instead of invalidating URLs already shared.
+3. Computes the **fingerprint**: a 16-byte SHA-256 prefix over a canonical encoding of every signer (`label ‖ count ‖ Σ sorted-by-type (type ‖ len ‖ publicKey)`, see `fingerprintBytesForIdentity` in `payload.ts`).
+
+Because the fingerprint covers the whole signer set, changing the authentication tier changes the fingerprint and therefore the link. The selector is locked while a receiver is connected (it has already pinned the current fingerprint).
+
+The fingerprint travels out-of-band — either inside the share URL (compact mode) or read aloud over a separate channel (numeric/alpha modes). The receiver never gets the public keys directly; it only checks that the signer set in a signed message hashes to the fingerprint it expects.
+
+The share link is only shown (and the Copy/QR buttons only enabled) once the keypairs exist, so every link carries a trust anchor. This document covers the **sender → receiver** direction. The opposite direction — proving to the sender that the public keys it encrypts to came from the receiver holding the link — is the HMAC over the key bundle keyed by the link's `#k` secret; see [security-model.md](security-model.md) (control 3) and `client/src/utils/encryption/receiverAuth.ts`.
 
 ## URL formats
 
@@ -24,7 +37,7 @@ The share link is only shown (and the Copy/QR buttons only enabled) once the key
 
 The numeric form keeps 8 bytes (64 bits) of the digest; alpha keeps 10 bytes (80 bits); compact keeps the full 16 bytes (128 bits). All three are leading-byte truncations of the same SHA-256 prefix — the verification code in `parseFingerprint` simply compares the leading bytes.
 
-64 bits of preimage resistance is enough for a once-per-room comparison at sub-cryptographic threat models (a remote attacker has to forge a Dilithium key whose fingerprint collides at 8 bytes — 2^64 work). For a stronger out-of-band check at the cost of length, use compact.
+64 bits of preimage resistance is enough for a once-per-room comparison at sub-cryptographic threat models (a remote attacker has to forge a signer set whose fingerprint collides at 8 bytes — 2^64 work). For a stronger out-of-band check at the cost of length, use compact.
 
 ## QR handoff
 
@@ -39,10 +52,10 @@ The QR is a **trusted out-of-band channel only when the receiver's camera reads 
 
 ## Wire envelope
 
-`packForWire(payload, signer, context)` always returns a signed envelope:
+`packForWire(payload, identity, context, onSign?)` always returns a signed envelope with one detached signature per signer, all over the same `message` bytes:
 
 ```ts
-{ signed: true, publicKey: Uint8Array, signedMessage: Uint8Array }   // Dilithium-signed
+{ signed: true, v: 2, signers: [{ type, publicKey }, …], message: Uint8Array, signatures: Uint8Array[] }
 ```
 
 Signing is mandatory. There is no unsigned mode: the signalling server relays the receiver's public keys, so without a signature it could encrypt and inject a transfer of its own. For the same reason a receive link must carry a trust anchor (`fp=` or `fp-mode=`); links without one are refused.
@@ -51,30 +64,33 @@ Signing is mandatory. There is no unsigned mode: the signalling server relays th
 
 1. Parse outer JSON.
 2. The wire **must** be `signed: true`. Returns `{ ok: false, reason: 'downgrade' }` otherwise.
-3. Compare `SHA-256(publicKey)[0..expectedFingerprint.length] === expectedFingerprint` (leading-byte match — the comparison is over whatever the OOB code carried).
-4. `dilithium.open(signedMessage, publicKey)` recovers the inner JSON. Failure returns `'signature-invalid'`.
-5. The inner JSON is `{ v: 1, roomId, keysDigest, payload }`. `roomId` must equal this room (`'wrong-room'`) and `keysDigest` (SHA-256 of the public-key bundle the receiver handed out for this Send) must match (`'wrong-recipient'`). This stops a valid signature from being replayed into another room or onto another receiver.
+3. The signer list must contain only known signature schemes, no duplicates, always Dilithium, and exactly one signature per signer (`'malformed'` otherwise).
+4. The fingerprint of the signer set must start with `expectedFingerprint` (leading-byte match — the comparison is over whatever the OOB code carried). Since the fingerprint covers **every** signer, stripping a signer to downgrade (e.g. dropping SPHINCS+) changes it and fails here.
+5. **Every** signature must verify under its signer's key ([`verifyDetached`](../client/src/utils/encryption/signatures.ts)). One failure returns `'signature-invalid'`. A forger therefore has to break every scheme in the sender's tier.
+6. The inner JSON (`message`) is `{ v: 1, roomId, keysDigest, payload }`. `roomId` must equal this room (`'wrong-room'`) and `keysDigest` (SHA-256 of the public-key bundle the receiver handed out for this Send) must match (`'wrong-recipient'`). This stops a valid signature from being replayed into another room or onto another receiver.
+
+On success it also returns the list of schemes that verified; the receive page shows it ("✓ Signatures verified (Dilithium Crystals, Falcon Crypto, MAYO-5)").
 
 In `numeric` / `alpha` mode the receiver has no fingerprint until the user types the code: a text payload is stashed and verified once the code is entered, while a `file-meta` frame is refused with a prompt to enter the code and have the sender resend (chunks can't be stashed).
 
 ## Signed file frames
 
-The file path uses the same `packForWire` / `unpackFromWire` machinery for both `file-meta` and `file-end` envelopes — the sender's identity is one Dilithium key per room, and every JSON envelope on the channel is signed by it. Binary chunk frames are **not** individually signed; they are protected by:
+The file path uses the same `packForWire` / `unpackFromWire` machinery for both `file-meta` and `file-end` envelopes — the sender's identity is one signer set per room, and every JSON envelope on the channel is signed by all of it (so a file pays the signing cost twice). Binary chunk frames are **not** individually signed; they are protected by:
 
 - DTLS at the WebRTC layer (point-to-point).
 - The signed `ciphertextSha256` in `file-meta` plus the duplicate digest in `file-end` — the receiver verifies both before assembling and discards on mismatch.
 
-A per-chunk signature would be ~3 KB extra per 64 KB chunk (≈5 % overhead) for no additional security beyond what DTLS + the digest already give us.
+A per-chunk signature would add kilobytes per 64 KB chunk (tens of kilobytes with SPHINCS+) for no additional security beyond what DTLS + the digest already give us.
 
 ## Failure surface
 
 | Receiver `unpacked.reason` | Meaning |
 | --- | --- |
 | `downgrade` | The payload was not signed. Senders always sign, so treat as forgery/MITM. |
-| `fingerprint-mismatch` | The sender's signing key is not the one the URL/OOB code points at. Likely cause: sender refreshed and a new key was minted before the URL was re-shared. Worst case: active MITM. The receiver re-shows the OOB code prompt so the user can retry. |
-| `signature-invalid` | The signed message did not verify under the bundled public key. Definitely tampered with. |
+| `fingerprint-mismatch` | The sender's signer set is not the one the URL/OOB code points at. Likely cause: the sender changed the authentication strength, or refreshed after its session storage was lost, before the URL was re-shared. Worst case: active MITM, or a signer was stripped. The receiver re-shows the OOB code prompt so the user can retry. |
+| `signature-invalid` | At least one signature did not verify under its signer's public key. Definitely tampered with. |
 | `wrong-room` | Validly signed, but for a different room. Replay attempt. |
 | `wrong-recipient` | Validly signed, but encrypted to a different receiver's keys (e.g. another tab in the same room answered the key request). |
-| `malformed` | JSON parse failure. Usually a corrupt relay frame. |
+| `malformed` | JSON parse failure, unknown/duplicate signer, missing Dilithium, or signature count mismatch. Usually a corrupt relay frame. |
 
 The receiver UI surfaces each reason in a distinct toast and flips `status.value = 'rejected'` so a tampered transfer cannot accidentally be displayed as "received".

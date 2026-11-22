@@ -13,15 +13,19 @@ type Props<Id extends string | number = string> = {
     label?: string;
     multiple?: boolean;
     defaultValue?: Id;
+    /** Controlled value; overrides the internal selection when set. */
+    value?: Id;
+    disabled?: boolean;
     onChange$?: QRL<(e: QwikChangeEvent<HTMLSelectElement>) => void>;
 };
 export default component$(<Id extends string | number = string>({ name, label = name
         .at(0)
-        ?.toLowerCase() + name.slice(1), values, multiple, defaultValue, onChange$ }: Props<Id>) => {
+        ?.toLowerCase() + name.slice(1), values, multiple, defaultValue, value, disabled, onChange$ }: Props<Id>) => {
     const id = useId();
     useStylesScoped$(styles);
     const selected = useSignal<Id | undefined>(defaultValue ?? values[0]?.id);
-    const activeDescription = values.find((v) => v.id === selected.value)?.description;
+    const current = value ?? selected.value;
+    const activeDescription = values.find((v) => v.id === current)?.description;
 
     const handleChange$ = $((e: QwikChangeEvent<HTMLSelectElement>) => {
         const raw = (e.target as HTMLSelectElement).value;
@@ -38,8 +42,9 @@ export default component$(<Id extends string | number = string>({ name, label = 
                 name={name}
                 id={id}
                 multiple={multiple}
+                disabled={disabled}
                 onChange$={handleChange$}
-                value={selected.value as string | number | undefined}
+                value={current as string | number | undefined}
                 class="rounded px-2 py-1"
                 style={{ backgroundColor: '#1f2937' }}
             >

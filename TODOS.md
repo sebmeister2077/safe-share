@@ -17,7 +17,7 @@
 
 -Pre-send algorithm self-test: round-trip each selected algorithm before a real transfer and drop failing ones (planned, not implemented).
 
--Remove or replace the signature-scheme "layers" in the cascade (they sign with throwaway keys and add no security).
+-✅ Remove the signature-scheme "layers" from the cascade (they signed with throwaway keys and added no security). They now form the sender's multi-algorithm signing identity; HPKE (P-256) is disabled as quantum-breakable.
 
 -Optional "relay only" mode for users who must not reveal their IP to the other peer (deferred).
 

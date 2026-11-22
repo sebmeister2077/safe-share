@@ -14,7 +14,7 @@ sequenceDiagram
     S->>G: CreateRoom(roomId)
     S->>G: CreateRoomCode(roomId, code)
     S->>G: JoinRoom(roomId)
-    Note over S,G: Sender mints Dilithium signing keypair, derives fingerprint
+    Note over S,G: Sender mints one signing keypair per scheme in its auth tier, derives fingerprint over all of them
 
     R->>G: JoinRoom(roomId, code)
     G->>S: UserConnected(receiverId)
@@ -39,7 +39,7 @@ sequenceDiagram
     S->>S: verify MAC with #k secret (drop forgeries)
 
     S->>S: encryptMultipleTimes (cascade)
-    S->>S: packForWire (Dilithium sign, bound to roomId + keys digest)
+    S->>S: packForWire (every signer signs, bound to roomId + keys digest)
 
     alt RTCDataChannel open
         S->>R: data channel: { kind:'text', wire }
@@ -48,7 +48,7 @@ sequenceDiagram
         G->>R: SendRoom(data)
     end
 
-    R->>R: parseEnvelope → unpackFromWire (verify fingerprint + signature)
+    R->>R: parseEnvelope → unpackFromWire (verify fingerprint + every signature)
     R->>R: dencryptMultipleData (reverse cascade)
     R->>R: TextDecoder.decode → render in <pre>
 ```
@@ -61,13 +61,13 @@ sequenceDiagram
 
 1. Connect to the server (`socket.io-client`).
 2. Listen for `RoomState`, `UserConnected`, `UserDisconnected` **before** any emit.
-3. Eagerly mint a Dilithium keypair (`dilithium.keyPair()`), persist it in `sessionStorage` keyed by `roomId`, and derive the fingerprint. This is the sender's identity for the room — refreshing the page reuses it so URLs stay valid.
+3. Eagerly build the signing identity: one keypair per scheme in the chosen authentication tier (Dilithium, Falcon and MAYO by default; see [signing-and-fingerprint.md](signing-and-fingerprint.md)). Keys and tier persist in `sessionStorage` keyed by `roomId`, and the fingerprint is derived over every signer's public key. Refreshing the page reuses them so URLs stay valid.
 4. Load or create the per-room share session in `sessionStorage`: a join `code` (valid 5 min, rotated automatically) and a 32-byte link secret.
 5. Emit `CreateRoom`, `CreateRoomCode`, then `JoinRoom`.
 
 The share link is `/receive/<roomId>?code=<code>[&fp=…|&fp-mode=…]#k=<secret>`. The fragment is never sent to any server.
 
-The receiver does the symmetric setup in [`client/src/routes/receive/[roomId]/index.tsx`](../client/src/routes/receive/%5BroomId%5D/index.tsx). It does **not** mint a Dilithium keypair — verification keys travel inside the wrapper, not separately. The receiver only needs the sender's fingerprint, read from the URL (`fp=`) or typed in OOB (`fp-mode=numeric|alpha`). It fails closed: a damaged `fp`, unknown `fp-mode`, or missing `code`/`#k` stops the page before connecting, and an expired or invalid code (`JoinRejected`) shows "link expired".
+The receiver does the symmetric setup in [`client/src/routes/receive/[roomId]/index.tsx`](../client/src/routes/receive/%5BroomId%5D/index.tsx). It does **not** mint signing keys — verification keys travel inside the envelope, not separately. The receiver only needs the sender's fingerprint, read from the URL (`fp=`) or typed in OOB (`fp-mode=numeric|alpha`). It fails closed: a damaged `fp`, unknown `fp-mode`, or missing `code`/`#k` stops the page before connecting, and an expired or invalid code (`JoinRejected`) shows "link expired".
 
 ### 2. WebRTC handshake
 
@@ -81,7 +81,7 @@ When the user clicks **Send**, the sender emits `SendStarted` with the estimated
 
 ### 4. Receiver-side keygen
 
-The cascade tiers above `Fast` use one or more KEMs that need a recipient public key. The sender emits `RequestPublicRequestKey(types, nonce)`; the server forwards to the receiver. The receiver runs [`prepareKeygens`](../client/src/utils/encryption/prepareKeyGens.ts) for each requested type (Kyber, NTRU, McEliece, HQC, FrodoKEM, plus HPKE) and stores the private halves in a `Record<EncryptionTypes, ...>` it never sends.
+Every cascade layer is a KEM that needs a recipient public key. The sender emits `RequestPublicRequestKey(types, nonce)`; the server forwards to the receiver. The receiver runs [`prepareKeygens`](../client/src/utils/encryption/prepareKeyGens.ts) for each requested type (Kyber, NTRU, FrodoKEM, plus HQC and McEliece on higher tiers) and stores the private halves in a `Record<EncryptionTypes, ...>` it never sends.
 
 While that runs, the receiver pumps `KeygenProgress` events to the sender so its progress bar advances per keypair completion (Classic McEliece keygen is the dominant cost — see `/memories/repo/perf-notes.md`).
 
@@ -92,18 +92,18 @@ The public halves come back as a single `SendPublicRequestKey { keys, mac }` emi
 [`encryptMultipleTimes`](../client/src/utils/encryption/encryptData.ts) runs each layer in declared order:
 
 ```
-plaintext  →  Layer 1 (e.g., HPKE)  →  Layer 2 (Kyber)  →  Layer 3 (McEliece)  →  ciphertext
+plaintext  →  Layer 1 (NTRU)  →  Layer 2 (Kyber)  →  Layer 3 (FrodoKEM)  →  …  →  ciphertext
 ```
 
 Each layer wraps the previous output, so the final ciphertext is decryptable only by stacking the receiver's private keys in reverse. The cascade also returns a `layers` array with per-layer descriptors (IV, KEM ciphertext, etc.) the receiver needs.
 
 ### 6. Sign + serialize
 
-`packForWire(payload, signer, { roomId, keysDigest })`:
+`packForWire(payload, identity, { roomId, keysDigest }, onSign)`:
 
 1. `serializePayload` — JSON-stringifies the payload, encoding every `Uint8Array` as `{ __bin: <base64> }` (chunked at 32 KB to avoid call-stack overflow on `String.fromCharCode(...)`).
 2. Wrap it with its context `{ v: 1, roomId, keysDigest, payload }` (`keysDigest` is the SHA-256 of the receiver key bundle used), so a signature cannot be replayed into another room or onto another receiver.
-3. Dilithium-sign that string and wrap as `{ signed: true, publicKey, signedMessage }`. Signing is mandatory; the share link is only offered once the signing key exists, and a receiver rejects anything unsigned as `'downgrade'`.
+3. Sign those bytes with **every** key in the identity (detached signatures) and wrap as `{ signed: true, v: 2, signers, message, signatures }`. `onSign` advances the progress bar per signature (SPHINCS+ takes ~14 s). Signing is mandatory; the share link is only offered once the signing keys exist, and a receiver rejects anything unsigned as `'downgrade'`.
 
 ### 7. Send
 
@@ -130,19 +130,19 @@ The receiver listens for two sources:
 `unpackFromWire(serialized, expectedFingerprintBytes, { roomId, keysDigest })`:
 
 - If `expectedFingerprintBytes` is set, the wire **must** be signed. Falls back to `{ ok: false, reason: 'downgrade' }` otherwise.
-- The signed message's public key fingerprint must match the URL/OOB fingerprint (16 bytes for `compact`, 8 for `numeric`, 10 for `alpha` — comparison is over the leading bytes only).
-- `dilithium.open` recovers the inner JSON. If the signature is wrong, returns `'signature-invalid'`.
-- The recovered context must match this room (`'wrong-room'`) and the keys this receiver handed out (`'wrong-recipient'`).
+- The fingerprint of the envelope's signer set must match the URL/OOB fingerprint (16 bytes for `compact`, 8 for `numeric`, 10 for `alpha` — comparison is over the leading bytes only). Dropping a signer changes it.
+- Every signer's detached signature over `message` must verify; any failure returns `'signature-invalid'`.
+- The inner context must match this room (`'wrong-room'`) and the keys this receiver handed out (`'wrong-recipient'`).
 
-On success, `dencryptMultipleData` reverses the cascade using the stored private keys and `TextDecoder` produces the plaintext. The UI flips to `status === 'received'` and shows the text in a `<pre>`.
+On success, `buildDecryptOptions` + `dencryptMultipleData` reverse the cascade using the stored private keys and `TextDecoder` produces the plaintext. The UI flips to `status === 'received'`, shows the text in a `<pre>` and lists the signature schemes that verified.
 
 ## Failure modes
 
 | Receiver outcome | Most likely cause |
 | --- | --- |
 | `'downgrade'` | Payload was unsigned — senders always sign, so this is a forgery attempt. |
-| `'fingerprint-mismatch'` | Sender's signing key changed (refresh) without re-sharing the URL, or active MITM. |
-| `'signature-invalid'` | Payload was tampered with on the wire. |
+| `'fingerprint-mismatch'` | Sender's signer set changed (new authentication tier, or lost session storage) without re-sharing the URL, a signer was stripped, or active MITM. |
+| `'signature-invalid'` | Payload was tampered with on the wire (at least one signature fails). |
 | `'malformed'` | JSON parse failure — usually a corrupt relay frame. |
 | `'wrong-room'` | Payload was signed for a different room. |
 | `'wrong-recipient'` | Payload was encrypted to another receiver's keys (e.g. several receivers in one room). |

@@ -18,6 +18,23 @@ export enum EncryptionTypes {
     // bike,
 }
 
+// Signature schemes cannot encrypt. They only ever sign the transfer
+// envelope as part of the sender's identity — never as cascade layers.
+export const signatureAlgorithms = [
+    EncryptionTypes.dilithiumCrystals,
+    EncryptionTypes.falcon,
+    EncryptionTypes.mayo,
+    EncryptionTypes.superdilithium,
+    EncryptionTypes.sphincs,
+    EncryptionTypes.supersphincs,
+] as const;
+export type SignatureAlgorithm = (typeof signatureAlgorithms)[number];
+
+const signatureAlgorithmSet = new Set<unknown>(signatureAlgorithms);
+export function isSignatureAlgorithm(value: unknown): value is SignatureAlgorithm {
+    return signatureAlgorithmSet.has(value);
+}
+
 export function getTextForEncriptionType(type: EncryptionTypes): string {
     switch (type) {
         case EncryptionTypes.crystalsKyber:

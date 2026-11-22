@@ -1,5 +1,5 @@
 import { SelectValue } from "~/components/inputs/SelectInput";
-import { EncryptionTypes } from "./encryptionTypes";
+import { EncryptionTypes, type SignatureAlgorithm } from "./encryptionTypes";
 
 export enum EncryptionDuration {
     Fast = 1,
@@ -8,34 +8,61 @@ export enum EncryptionDuration {
     UltraHigh = 4
 }
 
-// Per-algorithm sender-side cost (keygen + encrypt/sign) in ms on a typical
-// laptop. Used to weight the progress bar so each cascade step bumps the bar
-// proportionally to the time it actually takes, not just 1/N.
-// Numbers come from a Node WASM benchmark on an i7-9750H × ~2 to approximate
-// browser cold-start; see /memories/repo/perf-notes if rerun.
+export const allDurations = [
+    EncryptionDuration.Fast,
+    EncryptionDuration.Medium,
+    EncryptionDuration.High,
+    EncryptionDuration.UltraHigh,
+] as const;
+
+export const durationLabels: Record<EncryptionDuration, string> = {
+    [EncryptionDuration.Fast]: 'Fast',
+    [EncryptionDuration.Medium]: 'Medium',
+    [EncryptionDuration.High]: 'High',
+    [EncryptionDuration.UltraHigh]: 'Ultra High',
+};
+
+// Per-algorithm sender-side cost in ms on a typical laptop: encapsulate + AES
+// wrap for KEMs, one detached signature for signature schemes (their keypairs
+// are generated once per room, not per send). Used to weight the progress bar
+// and the estimates. Numbers come from a Node WASM benchmark on an i7-9750H
+// × ~2 to approximate browser cold-start; see scripts/bench-pq.mjs.
 export const algorithmSenderCostMs: Record<EncryptionTypes, number> = {
-    [EncryptionTypes.superdilithium]: 110,
-    [EncryptionTypes.hpkeJs]: 10,
-    [EncryptionTypes.falcon]: 200,
+    [EncryptionTypes.hpkeJs]: 10,         // disabled (quantum-breakable), kept for reference
     [EncryptionTypes.ntru]: 30,
     [EncryptionTypes.crystalsKyber]: 270,
-    [EncryptionTypes.dilithiumCrystals]: 3000,
     [EncryptionTypes.mceliece]: 200,      // sender encrypt only; receiver keygen is the slow part (4–19 s)
-    [EncryptionTypes.sphincs]: 14000,     // measured 6–7 s sign in Node WASM; ~12–15 s in-browser cold
-    [EncryptionTypes.supersphincs]: 14000, // same SPHINCS+ cost + negligible Ed25519/SHA-512 wrap
-    // liboqs-js WASM, Node bench × ~2 for browser cold start. See scripts/bench-pq.mjs.
-    [EncryptionTypes.mayo]: 70,           // 14 ms keygen + 19 ms sign (Node) → ~70 ms in browser
     [EncryptionTypes.hqc]: 200,           // 91 ms encap (Node) → ~180 ms in browser + ~20 ms AES wrap
     [EncryptionTypes.frodokem]: 60,       // 26 ms encap (Node) → ~50 ms in browser + ~10 ms AES wrap
+    [EncryptionTypes.dilithiumCrystals]: 60,
+    [EncryptionTypes.falcon]: 100,
+    [EncryptionTypes.mayo]: 40,           // 19 ms sign (Node)
+    [EncryptionTypes.superdilithium]: 30,
+    [EncryptionTypes.sphincs]: 14000,     // measured 6–7 s sign in Node WASM; ~12–15 s in-browser cold
+    [EncryptionTypes.supersphincs]: 14000, // same SPHINCS+ cost + negligible Ed25519/SHA-512 wrap
+};
+
+// Short "is it worth it" cost hint shown next to each algorithm in the picker.
+export const algorithmCostHint: Record<EncryptionTypes, string> = {
+    [EncryptionTypes.hpkeJs]: '~10 ms',
+    [EncryptionTypes.ntru]: '~0.2 s receiver keygen',
+    [EncryptionTypes.crystalsKyber]: '~0.3 s',
+    [EncryptionTypes.frodokem]: '~0.1 s',
+    [EncryptionTypes.hqc]: '~0.3 s',
+    [EncryptionTypes.mceliece]: '4–19 s receiver keygen',
+    [EncryptionTypes.dilithiumCrystals]: '~60 ms per signature',
+    [EncryptionTypes.falcon]: '~0.1 s per signature',
+    [EncryptionTypes.mayo]: '~40 ms per signature',
+    [EncryptionTypes.superdilithium]: '~30 ms per signature',
+    [EncryptionTypes.sphincs]: '~14 s per signature',
+    [EncryptionTypes.supersphincs]: '~14 s per signature',
 };
 
 // Cost paid before the cascade starts: the receiver has to generate keypairs
 // for every KEM in the tier and ship public keys back. Dominated by McEliece
-// on High and above. UltraHigh adds SPHINCS+/SuperSPHINCS, which are signature
-// schemes run on the SENDER — the receiver does not generate extra keys for
-// those, so UltraHigh receiver cost equals High.
+// on High. UltraHigh adds no KEM, so its cost equals High.
 export const receiverKeygenCostMs: Record<EncryptionDuration, number> = {
-    [EncryptionDuration.Fast]: 4400,      // + ~50 ms FrodoKEM-976 keygen on top of existing 3 KEMs
+    [EncryptionDuration.Fast]: 4400,
     [EncryptionDuration.Medium]: 6500,    // + ~100 ms HQC-256 keygen on top of Fast tier
     [EncryptionDuration.High]: 24150,     // McEliece dominates; HQC/Frodo deltas are negligible here
     [EncryptionDuration.UltraHigh]: 24150,
@@ -44,84 +71,103 @@ export const receiverKeygenCostMs: Record<EncryptionDuration, number> = {
 // Rough per-tier wall-clock estimates surfaced in the picker.
 export const encryptionDurationEstimates: Record<EncryptionDuration, string> = {
     [EncryptionDuration.Fast]: "~5 sec",
-    [EncryptionDuration.Medium]: "~7-10 sec",
-    [EncryptionDuration.High]: "~24-40 sec",
-    [EncryptionDuration.UltraHigh]: "~50-90 sec",
+    [EncryptionDuration.Medium]: "~7 sec",
+    [EncryptionDuration.High]: "~25-40 sec",
+    [EncryptionDuration.UltraHigh]: "~25-40 sec",
 };
 
 export const encryptionDurationDescriptions: Record<EncryptionDuration, string> = {
-    [EncryptionDuration.Fast]: "Lattice + multivariate + hybrid PKE (Kyber, NTRU, FrodoKEM, HPKE, Falcon, MAYO, SuperDilithium).",
-    [EncryptionDuration.Medium]: "Adds Dilithium Crystals and HQC (code-based KEM) on top of the Fast cascade.",
-    [EncryptionDuration.High]: "Adds Classic McEliece — slow keygen, very strong KEM.",
-    [EncryptionDuration.UltraHigh]: "Adds SPHINCS+ and SuperSPHINCS — hash-based, very slow.",
+    [EncryptionDuration.Fast]: "Three lattice KEMs built on different problems: ML-KEM (Kyber), NTRU and FrodoKEM.",
+    [EncryptionDuration.Medium]: "Adds HQC, a code-based KEM, so even a break of every lattice problem is not enough.",
+    [EncryptionDuration.High]: "Adds Classic McEliece — the most conservative code-based KEM, with slow receiver keygen.",
+    [EncryptionDuration.UltraHigh]: "Same as High: there is no further encryption algorithm worth adding.",
 };
 
+// UltraHigh is not offered for encryption: it would add nothing over High.
 export const encryptionDurationsList: SelectValue<EncryptionDuration>[] = [
-    {
-        id: EncryptionDuration.Fast,
-        name: `Fast (${encryptionDurationEstimates[EncryptionDuration.Fast]})`,
-        description: encryptionDurationDescriptions[EncryptionDuration.Fast],
-    },
-    {
-        id: EncryptionDuration.Medium,
-        name: `Medium (${encryptionDurationEstimates[EncryptionDuration.Medium]})`,
-        description: encryptionDurationDescriptions[EncryptionDuration.Medium],
-    },
-    {
-        id: EncryptionDuration.High,
-        name: `High (${encryptionDurationEstimates[EncryptionDuration.High]})`,
-        description: encryptionDurationDescriptions[EncryptionDuration.High],
-    },
-    {
-        id: EncryptionDuration.UltraHigh,
-        name: `Ultra High (${encryptionDurationEstimates[EncryptionDuration.UltraHigh]})`,
-        description: encryptionDurationDescriptions[EncryptionDuration.UltraHigh],
-    },
-];
+    EncryptionDuration.Fast,
+    EncryptionDuration.Medium,
+    EncryptionDuration.High,
+].map((id) => ({
+    id,
+    name: `${durationLabels[id]} (${encryptionDurationEstimates[id]})`,
+    description: encryptionDurationDescriptions[id],
+}));
 
+// Encryption cascade: KEMs only. HPKE (P-256 ECDH) is disabled — Shor's
+// algorithm breaks it — so it is in no tier.
 export const encryptionDurationMappings = {
-    // < 500 ms — lattice/multivariate KEMs and signatures with cheap keygen/encrypt
     [EncryptionDuration.Fast]: [
-        EncryptionTypes.superdilithium, // 100ms keygen, 2-10ms enc/dec
-        EncryptionTypes.hpkeJs,         // 8ms keygen, 0.01ms enc
-        EncryptionTypes.falcon,         // ~100ms keygen, ~100ms enc/dec
         EncryptionTypes.ntru,           // 200ms keygen, ~20ms enc/dec
         EncryptionTypes.crystalsKyber,  // 20ms keygen, 500ms enc/dec
         EncryptionTypes.frodokem,       // ~25ms keygen + encap; plain-LWE diversifier
-        EncryptionTypes.mayo,           // ~14ms keygen + 19ms sign; multivariate
     ] as const,
-    // < 5s — adds Dilithium Crystals (~3s keygen, 6ms enc/dec) and HQC (code-based KEM)
     [EncryptionDuration.Medium]: [
-        EncryptionTypes.dilithiumCrystals,
         EncryptionTypes.hqc,            // ~50ms keygen + 90ms encap; quasi-cyclic codes
     ] as const,
     // adds Classic McEliece — keygen 4-19s, enc/dec ~200ms
     [EncryptionDuration.High]: [EncryptionTypes.mceliece] as const,
-    // > 20s — adds SPHINCS+ and SuperSPHINCS — keygen 2-3s, enc/dec ~30s each
-    [EncryptionDuration.UltraHigh]: [EncryptionTypes.sphincs, EncryptionTypes.supersphincs] as const,
+    [EncryptionDuration.UltraHigh]: [] as const,
 } satisfies Record<EncryptionDuration, EncryptionTypes[]>;
 
+// Sender authentication: every selected scheme signs every frame and all of
+// them must verify. Dilithium (Fast) is always on.
+export const authenticationDurationMappings = {
+    [EncryptionDuration.Fast]: [EncryptionTypes.dilithiumCrystals, EncryptionTypes.falcon, EncryptionTypes.mayo] as const,
+    [EncryptionDuration.Medium]: [EncryptionTypes.superdilithium] as const,
+    [EncryptionDuration.High]: [EncryptionTypes.sphincs] as const,
+    [EncryptionDuration.UltraHigh]: [EncryptionTypes.supersphincs] as const,
+} satisfies Record<EncryptionDuration, SignatureAlgorithm[]>;
+
+export function getAuthenticationTypesForDuration(duration: EncryptionDuration): SignatureAlgorithm[] {
+    return allDurations.filter((tier) => tier <= duration).flatMap((tier) => authenticationDurationMappings[tier]);
+}
+
+// Sender-side signing cost for one transfer. Text sends sign one frame; file
+// sends sign two (file-meta and file-end).
+export function signingCostMs(authDuration: EncryptionDuration, signedFrames = 1): number {
+    return getAuthenticationTypesForDuration(authDuration).reduce((sum, type) => sum + algorithmSenderCostMs[type], 0) * signedFrames;
+}
+
+export const authenticationDurationDescriptions: Record<EncryptionDuration, string> = {
+    [EncryptionDuration.Fast]: "Dilithium (ML-DSA), Falcon and MAYO: lattice and multivariate signatures, all fast.",
+    [EncryptionDuration.Medium]: "Adds superDilithium, a Dilithium + Ed25519 hybrid.",
+    [EncryptionDuration.High]: "Adds SPHINCS+, which relies only on hash functions — the most conservative assumption, but slow to sign.",
+    [EncryptionDuration.UltraHigh]: "Adds superSPHINCS, a SPHINCS+ + Ed25519 hybrid. Doubles the slow signing time.",
+};
+
+// `formatDurationMs` rounds sub-second values up to "1 sec", which would make
+// the fast signers look as slow as each other.
+export function formatSigningCost(ms: number): string {
+    return ms < 1000 ? '<1 sec' : formatDurationMs(ms);
+}
+
+export const authenticationDurationsList: SelectValue<EncryptionDuration>[] = allDurations.map((id) => ({
+    id,
+    name: `${durationLabels[id]} (+${formatSigningCost(signingCostMs(id))} per send)`,
+    description: authenticationDurationDescriptions[id],
+}));
+
 /**
- * Estimate total wall-clock for an encrypt-and-send round given the tier and
- * the message size. Most of the cost is keygen + per-block crypto; payload size
- * adds a small linear factor (rough rule of thumb: ~5 ms per KB).
+ * Estimate total wall-clock for an encrypt-and-send round given the tiers and
+ * the message size. Most of the cost is keygen + per-block crypto + signing;
+ * payload size adds a small linear factor (rough rule of thumb: ~5 ms per KB).
  */
-export function estimateEncryptionDurationMs(duration: EncryptionDuration, contentBytes: number): number {
-    const tiers: EncryptionDuration[] = [
-        EncryptionDuration.Fast,
-        EncryptionDuration.Medium,
-        EncryptionDuration.High,
-        EncryptionDuration.UltraHigh,
-    ];
+export function estimateEncryptionDurationMs(
+    duration: EncryptionDuration,
+    contentBytes: number,
+    authDuration: EncryptionDuration = EncryptionDuration.Fast,
+    signedFrames = 1,
+): number {
     let cascadeCost = 0;
-    for (const tier of tiers) {
+    for (const tier of allDurations) {
         if (tier > duration) break;
         for (const type of encryptionDurationMappings[tier]) {
             cascadeCost += algorithmSenderCostMs[type];
         }
     }
     const sizeFactor = Math.max(0, contentBytes - 256) * 0.005; // ~5 ms / KB above 256 B
-    return Math.round(receiverKeygenCostMs[duration] + cascadeCost + sizeFactor);
+    return Math.round(receiverKeygenCostMs[duration] + cascadeCost + signingCostMs(authDuration, signedFrames) + sizeFactor);
 }
 
 export function formatDurationMs(ms: number): string {

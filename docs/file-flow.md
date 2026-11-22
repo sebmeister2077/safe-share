@@ -142,7 +142,7 @@ A 100 MB file therefore peaks around 200 MB on the sender (with the plaintext dr
 | Attacker capability | What protects | What does not |
 | --- | --- | --- |
 | Passive eavesdropper on the wire | TLS + DTLS hide the bytes; the cascade is end-to-end PQ. | Filename and mime are inside the signed `file-meta` but **not** encrypted by the cascade — see "Filename leakage" below. |
-| Active MITM swapping data-channel frames | Dilithium signature on `file-meta` + `file-end` (pinned to URL/OOB fingerprint) catches any swap. SHA-256 of ciphertext catches per-chunk tampering. | If the user shares the URL through the same channel an attacker controls, both URL and fingerprint can be swapped — that is what the OOB numeric/alpha mode is for. |
+| Active MITM swapping data-channel frames | Multi-algorithm signatures on `file-meta` + `file-end` (signer set pinned to URL/OOB fingerprint) catch any swap. SHA-256 of ciphertext catches per-chunk tampering. | If the user shares the URL through the same channel an attacker controls, both URL and fingerprint can be swapped — that is what the OOB numeric/alpha mode is for. |
 | Server operator | Sees only DTLS encapsulation on the data channel; cannot read or tamper. Relay path is text-only and capped at 3 MB. | If the server cooperates with an active MITM, signaling can swap WebRTC offer/answer; the OOB fingerprint mode is the only defense (compact mode trusts the URL channel). |
 | Replay | `signedMessage` includes the full inner payload; sending a stale envelope to the same receiver decrypts back to whatever the sender originally sent. There is no per-message nonce keyed to a session. | Replay of the same payload is not currently detected. Out of scope for v1. |
 
