@@ -33,7 +33,7 @@ ML-KEM-1024 shares Kyber's module-LWE assumption, so it adds no new hardness ass
 
 **HPKE is disabled.** Its P-256 ECDH is broken by Shor's algorithm on a large quantum computer, so it is in no tier and the share page shows it greyed out with that reason. The code path is kept so re-enabling it is a one-line tier change.
 
-Hash-based, multivariate and isogeny families have no encryption layer on purpose: hashes can only build signatures, no multivariate encryption scheme has survived cryptanalysis, and SIKE (isogeny) was broken in 2022. The share page lists every family with that explanation.
+Hash-based, multivariate and isogeny families have no encryption layer on purpose: hashes can only build signatures, no multivariate encryption scheme has survived cryptanalysis, and SIKE (isogeny) was broken in 2022. The share page leaves hash-based and multivariate out of the encryption section entirely, because those families can't do encryption. It keeps the isogeny card and explains why it is empty.
 
 Tiers in [`encryptionDuration.ts`](../client/src/enums/encryptionDuration.ts) (`encryptionDurationMappings`) pick which subset to cascade: `Fast` = NTRU Prime, Kyber, FrodoKEM, NTRU-HPS, ML-KEM; `Medium` adds HQC; `High` adds Classic McEliece. `UltraHigh` adds nothing to encryption and is not offered in the encryption picker. Receiver-side keygen (McEliece) is what makes `High` slow.
 

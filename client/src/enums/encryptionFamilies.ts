@@ -161,8 +161,6 @@ export const algorithmFamilies: Record<EncryptionTypes, AlgorithmClassification>
 // Why a family has nothing in a section, so an empty card explains itself.
 const emptyFamilyNotes: Record<AlgorithmPurpose, Partial<Record<EncryptionFamily, string>>> = {
     encryption: {
-        [EncryptionFamily.HashBased]: 'Hash functions can only build signatures — there is no practical hash-based public-key encryption.',
-        [EncryptionFamily.Multivariate]: 'No multivariate encryption scheme has survived cryptanalysis; the family is only used for signatures.',
         [EncryptionFamily.IsogenyBased]: 'SIKE, the isogeny KEM, was broken classically in 2022. Nothing safe to add.',
     },
     authentication: {
@@ -171,14 +169,20 @@ const emptyFamilyNotes: Record<AlgorithmPurpose, Partial<Record<EncryptionFamily
     },
 };
 
-export const allEncryptionFamilies: EncryptionFamily[] = [
-    EncryptionFamily.Lattice,
-    EncryptionFamily.CodeBased,
-    EncryptionFamily.HashBased,
-    EncryptionFamily.Multivariate,
-    EncryptionFamily.IsogenyBased,
-    EncryptionFamily.Classical,
-];
+// Families that can provide each purpose at all. Hash-based crypto can only
+// build signatures and no multivariate encryption scheme has survived
+// cryptanalysis, so neither appears in the encryption section.
+export const familiesByPurpose: Record<AlgorithmPurpose, readonly EncryptionFamily[]> = {
+    encryption: [EncryptionFamily.Lattice, EncryptionFamily.CodeBased, EncryptionFamily.IsogenyBased, EncryptionFamily.Classical],
+    authentication: [
+        EncryptionFamily.Lattice,
+        EncryptionFamily.CodeBased,
+        EncryptionFamily.HashBased,
+        EncryptionFamily.Multivariate,
+        EncryptionFamily.IsogenyBased,
+        EncryptionFamily.Classical,
+    ],
+};
 
 export type AlgorithmStatus = 'active' | 'inactive' | 'disabled';
 
@@ -209,13 +213,14 @@ function tierOf(purpose: AlgorithmPurpose, type: EncryptionTypes): EncryptionDur
 }
 
 /**
- * Every family with every algorithm of the given purpose, marked active when
- * the chosen tier includes it. Tiers are cumulative (Medium = Fast + Medium …).
+ * Every family applicable to the purpose with every algorithm of that purpose,
+ * marked active when the chosen tier includes it. Tiers are cumulative
+ * (Medium = Fast + Medium …).
  */
 export function getFamilyCoverage(purpose: AlgorithmPurpose, duration: EncryptionDuration): FamilyCoverageEntry[] {
     const types = (Object.keys(algorithmFamilies).map(Number) as EncryptionTypes[]).filter((t) => algorithmFamilies[t].purpose === purpose);
 
-    return allEncryptionFamilies.map((family) => {
+    return familiesByPurpose[purpose].map((family) => {
         const algorithms = types
             .filter((t) => algorithmFamilies[t].families.includes(family))
             .map((t): AlgorithmEntry => {
