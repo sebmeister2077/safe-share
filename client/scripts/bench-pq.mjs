@@ -6,7 +6,7 @@
 // Usage: node scripts/bench-pq.mjs
 
 import { performance } from 'node:perf_hooks';
-import { createHQC256, createFrodoKEM976AES, createMAYO5 } from '@oqs/liboqs-js';
+import { createHQC256, createFrodoKEM976AES, createMAYO5, createNTRUHps40961229, createMLKEM1024 } from '@oqs/liboqs-js';
 
 const ITERATIONS = 8;
 const WARMUP = 2;
@@ -96,6 +96,8 @@ async function benchSig(name, factory) {
 const results = [];
 results.push(await benchKEM('HQC-256', createHQC256));
 results.push(await benchKEM('FrodoKEM-976-AES', createFrodoKEM976AES));
+results.push(await benchKEM('NTRU-HPS-4096-1229', createNTRUHps40961229));
+results.push(await benchKEM('ML-KEM-1024', createMLKEM1024));
 results.push(await benchSig('MAYO-5', createMAYO5));
 
 console.log('\n=== PQ benchmark results (Node WASM, median of ' + ITERATIONS + ') ===');

@@ -1,5 +1,5 @@
 import { EncryptionTypes } from '~/enums/encryptionTypes';
-import { getKyber1024, getLiboqs, getMceliece, getNtru } from './cryptoLazy';
+import { getKyber1024, getMceliece, getNtru, withLiboqsKem } from './cryptoLazy';
 
 // KEM algorithms whose raw shared secrets feed the HKDF combiner.
 //
@@ -13,6 +13,8 @@ export const COMBINER_KEM_TYPES = [
     EncryptionTypes.mceliece,
     EncryptionTypes.hqc,
     EncryptionTypes.frodokem,
+    EncryptionTypes.ntruHps,
+    EncryptionTypes.mlKem,
 ] as const;
 
 const KEM_TYPE_SET = new Set<EncryptionTypes>(COMBINER_KEM_TYPES);
@@ -55,26 +57,14 @@ export async function kemEncapsulate(type: EncryptionTypes, recipientPublicKey: 
             const [cypherText, secret] = await sender.encap(recipientPublicKey);
             return { sharedSecret: new Uint8Array(secret), cypherText: new Uint8Array(cypherText) };
         }
-        case EncryptionTypes.hqc: {
-            const oqs = await getLiboqs();
-            const inst = await oqs.createHQC256();
-            try {
-                const { ciphertext, sharedSecret } = inst.encapsulate(recipientPublicKey);
+        case EncryptionTypes.hqc:
+        case EncryptionTypes.frodokem:
+        case EncryptionTypes.ntruHps:
+        case EncryptionTypes.mlKem:
+            return withLiboqsKem(type, (kem) => {
+                const { ciphertext, sharedSecret } = kem.encapsulate(recipientPublicKey);
                 return { sharedSecret: new Uint8Array(sharedSecret), cypherText: new Uint8Array(ciphertext) };
-            } finally {
-                inst.destroy();
-            }
-        }
-        case EncryptionTypes.frodokem: {
-            const oqs = await getLiboqs();
-            const inst = await oqs.createFrodoKEM976AES();
-            try {
-                const { ciphertext, sharedSecret } = inst.encapsulate(recipientPublicKey);
-                return { sharedSecret: new Uint8Array(sharedSecret), cypherText: new Uint8Array(ciphertext) };
-            } finally {
-                inst.destroy();
-            }
-        }
+            });
         default:
             throw new Error(`kemEncapsulate called with non-KEM type ${EncryptionTypes[type]}`);
     }
@@ -98,24 +88,11 @@ export async function kemDecapsulate(type: EncryptionTypes, privateKey: Uint8Arr
             const recipient = new Kyber1024();
             return new Uint8Array(await recipient.decap(cypherText, privateKey));
         }
-        case EncryptionTypes.hqc: {
-            const oqs = await getLiboqs();
-            const inst = await oqs.createHQC256();
-            try {
-                return new Uint8Array(inst.decapsulate(cypherText, privateKey));
-            } finally {
-                inst.destroy();
-            }
-        }
-        case EncryptionTypes.frodokem: {
-            const oqs = await getLiboqs();
-            const inst = await oqs.createFrodoKEM976AES();
-            try {
-                return new Uint8Array(inst.decapsulate(cypherText, privateKey));
-            } finally {
-                inst.destroy();
-            }
-        }
+        case EncryptionTypes.hqc:
+        case EncryptionTypes.frodokem:
+        case EncryptionTypes.ntruHps:
+        case EncryptionTypes.mlKem:
+            return withLiboqsKem(type, (kem) => new Uint8Array(kem.decapsulate(cypherText, privateKey)));
         default:
             throw new Error(`kemDecapsulate called with non-KEM type ${EncryptionTypes[type]}`);
     }

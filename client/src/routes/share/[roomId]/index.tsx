@@ -539,6 +539,8 @@ export default component$(() => {
                         case EncryptionTypes.mceliece:
                         case EncryptionTypes.hqc:
                         case EncryptionTypes.frodokem:
+                        case EncryptionTypes.ntruHps:
+                        case EncryptionTypes.mlKem:
                             recipientPublicKey = new Uint8Array(input.publicKey);
                             break;
                     }

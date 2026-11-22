@@ -4,9 +4,10 @@ import { $ } from '@builder.io/qwik';
 import {
     getHpkeSuite,
     getKyber1024,
-    getLiboqs,
     getMceliece,
     getNtru,
+    type LiboqsKemType,
+    withLiboqsKem,
 } from './cryptoLazy';
 import { COMBINER_IV_BYTES, deriveCombinedKemKeys, isCombinerKemType, kemEncapsulate } from './kemCombiner';
 
@@ -26,7 +27,7 @@ export type EncryptionOutput = {
                 cypherText: Uint8Array;
                 iv: Uint8Array;
             },
-            EncryptionTypes.ntru | EncryptionTypes.crystalsKyber | EncryptionTypes.mceliece | EncryptionTypes.hqc | EncryptionTypes.frodokem
+            EncryptionTypes.ntru | EncryptionTypes.crystalsKyber | EncryptionTypes.mceliece | LiboqsKemType
         >
     );
 export type EncryptDataInput =
@@ -40,7 +41,7 @@ export type EncryptDataInput =
         {
             recipientPublicKey: Uint8Array;
         },
-        EncryptionTypes.ntru | EncryptionTypes.crystalsKyber | EncryptionTypes.mceliece | EncryptionTypes.hqc | EncryptionTypes.frodokem
+        EncryptionTypes.ntru | EncryptionTypes.crystalsKyber | EncryptionTypes.mceliece | LiboqsKemType
     >;
 export const encryptData = $(async function <Type extends EncryptionTypes>(
     data: Uint8Array,
@@ -127,54 +128,29 @@ export const encryptData = $(async function <Type extends EncryptionTypes>(
             __log('aes-gcm done', { ctBytes: encryptedData.byteLength });
             return { encryptedData: new Uint8Array(encryptedData), type: opts.type, cypherText, iv };
         }
-        case EncryptionTypes.hqc: {
-            const { recipientPublicKey } = opts as PickFromConditionalType<EncryptDataInput, EncryptionTypes.hqc>;
-            const oqs = await getLiboqs();
-            __log('module loaded');
-            const inst = await oqs.createHQC256();
-            try {
-                const { ciphertext, sharedSecret } = inst.encapsulate(recipientPublicKey);
-                __log('kem encap done');
-                const iv = crypto.getRandomValues(new Uint8Array(24));
-                const algorithm: Parameters<typeof crypto.subtle.encrypt>[0] = {
-                    name: SUBTLE_ENCRYPTION_ALGORITHM,
-                    iv,
-                    length: 256,
-                };
-                // HQC-256 ss is 64 B; AES-GCM only accepts 16/24/32 B keys.
-                // SHA-256 derives a fixed 32 B AES key from the KEM secret.
-                const aesKeyBytes = await crypto.subtle.digest('SHA-256', sharedSecret as BufferSource);
-                const key = await crypto.subtle.importKey('raw', aesKeyBytes, algorithm, false, ['encrypt']);
-                const encryptedData = await crypto.subtle.encrypt(algorithm, key, data as BufferSource);
-                __log('aes-gcm done', { ctBytes: encryptedData.byteLength });
-                return { encryptedData: new Uint8Array(encryptedData), type: opts.type, cypherText: ciphertext, iv };
-            } finally {
-                inst.destroy();
-            }
-        }
-        case EncryptionTypes.frodokem: {
-            const { recipientPublicKey } = opts as PickFromConditionalType<EncryptDataInput, EncryptionTypes.frodokem>;
-            const oqs = await getLiboqs();
-            __log('module loaded');
-            const inst = await oqs.createFrodoKEM976AES();
-            try {
-                const { ciphertext, sharedSecret } = inst.encapsulate(recipientPublicKey);
-                __log('kem encap done');
-                const iv = crypto.getRandomValues(new Uint8Array(24));
-                const algorithm: Parameters<typeof crypto.subtle.encrypt>[0] = {
-                    name: SUBTLE_ENCRYPTION_ALGORITHM,
-                    iv,
-                    length: 256,
-                };
-                // FrodoKEM-976 ss is 24 B; SHA-256 to a 32 B AES key keeps a single shape across KEMs.
-                const aesKeyBytes = await crypto.subtle.digest('SHA-256', sharedSecret as BufferSource);
-                const key = await crypto.subtle.importKey('raw', aesKeyBytes, algorithm, false, ['encrypt']);
-                const encryptedData = await crypto.subtle.encrypt(algorithm, key, data as BufferSource);
-                __log('aes-gcm done', { ctBytes: encryptedData.byteLength });
-                return { encryptedData: new Uint8Array(encryptedData), type: opts.type, cypherText: ciphertext, iv };
-            } finally {
-                inst.destroy();
-            }
+        case EncryptionTypes.hqc:
+        case EncryptionTypes.frodokem:
+        case EncryptionTypes.ntruHps:
+        case EncryptionTypes.mlKem: {
+            const { recipientPublicKey } = opts as PickFromConditionalType<EncryptDataInput, LiboqsKemType>;
+            const { ciphertext, sharedSecret } = await withLiboqsKem(opts.type as LiboqsKemType, (kem) => {
+                const r = kem.encapsulate(recipientPublicKey);
+                return { ciphertext: new Uint8Array(r.ciphertext), sharedSecret: new Uint8Array(r.sharedSecret) };
+            });
+            __log('kem encap done');
+            const iv = crypto.getRandomValues(new Uint8Array(24));
+            const algorithm: Parameters<typeof crypto.subtle.encrypt>[0] = {
+                name: SUBTLE_ENCRYPTION_ALGORITHM,
+                iv,
+                length: 256,
+            };
+            // Shared secrets range from 24 B (FrodoKEM-976) to 64 B (HQC-256);
+            // SHA-256 gives every liboqs KEM the same 32 B AES key shape.
+            const aesKeyBytes = await crypto.subtle.digest('SHA-256', sharedSecret as BufferSource);
+            const key = await crypto.subtle.importKey('raw', aesKeyBytes, algorithm, false, ['encrypt']);
+            const encryptedData = await crypto.subtle.encrypt(algorithm, key, data as BufferSource);
+            __log('aes-gcm done', { ctBytes: encryptedData.byteLength });
+            return { encryptedData: new Uint8Array(encryptedData), type: opts.type, cypherText: ciphertext, iv } as EncryptionOutput;
         }
         default:
             return null;

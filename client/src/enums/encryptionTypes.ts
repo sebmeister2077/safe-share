@@ -16,6 +16,10 @@ export enum EncryptionTypes {
     // portable build), and no audited browser-grade BIKE port currently exists
     // on npm. Reserve the slot here so it shows up as "planned" in the picker.
     // bike,
+    // Numeric values travel on the wire (key requests, layer descriptors, the
+    // combiner transcript): only ever append, never reorder.
+    ntruHps,
+    mlKem,
 }
 
 // Signature schemes cannot encrypt. They only ever sign the transfer
@@ -48,7 +52,7 @@ export function getTextForEncriptionType(type: EncryptionTypes): string {
         case EncryptionTypes.mceliece:
             return 'McEliece';
         case EncryptionTypes.ntru:
-            return 'Ntru';
+            return 'NTRU Prime';
         case EncryptionTypes.sphincs:
             return 'Sphincs';
         case EncryptionTypes.supersphincs:
@@ -61,5 +65,9 @@ export function getTextForEncriptionType(type: EncryptionTypes): string {
             return 'FrodoKEM-976';
         case EncryptionTypes.mayo:
             return 'MAYO-5';
+        case EncryptionTypes.ntruHps:
+            return 'NTRU-HPS-4096-1229';
+        case EncryptionTypes.mlKem:
+            return 'ML-KEM-1024';
     }
 }

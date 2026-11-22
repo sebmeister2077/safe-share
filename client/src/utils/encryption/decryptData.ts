@@ -5,9 +5,10 @@ import { $ } from '@builder.io/qwik';
 import {
     getHpkeSuite,
     getKyber1024,
-    getLiboqs,
     getMceliece,
     getNtru,
+    type LiboqsKemType,
+    withLiboqsKem,
 } from './cryptoLazy';
 import { deriveCombinedKemKeys, isCombinerKemType, kemDecapsulate } from './kemCombiner';
 
@@ -15,7 +16,7 @@ type ExtraData =
     | MakeConditionalType<{ privateKey: CryptoKey; enc: Uint8Array }, EncryptionTypes.hpkeJs>
     | MakeConditionalType<
         { privateKey: Uint8Array; cypherText: Uint8Array; iv: Uint8Array },
-        EncryptionTypes.ntru | EncryptionTypes.crystalsKyber | EncryptionTypes.mceliece | EncryptionTypes.hqc | EncryptionTypes.frodokem
+        EncryptionTypes.ntru | EncryptionTypes.crystalsKyber | EncryptionTypes.mceliece | LiboqsKemType
     >;
 
 // Turns the sender's layer descriptors (innermost first) into decrypt options
@@ -39,6 +40,8 @@ export function buildDecryptOptions(layers: unknown[], privateKeys: Record<numbe
             case EncryptionTypes.mceliece:
             case EncryptionTypes.hqc:
             case EncryptionTypes.frodokem:
+            case EncryptionTypes.ntruHps:
+            case EncryptionTypes.mlKem:
                 if (!(layer.cypherText instanceof Uint8Array) || !(layer.iv instanceof Uint8Array)) return null;
                 options.push({
                     type: layer.type,
@@ -112,43 +115,21 @@ export const decryptData = $(async function (data: Uint8Array, opts: ExtraData):
 
                 return new Uint8Array(encryptedData);
             }
-            case EncryptionTypes.hqc: {
+            case EncryptionTypes.hqc:
+            case EncryptionTypes.frodokem:
+            case EncryptionTypes.ntruHps:
+            case EncryptionTypes.mlKem: {
                 const { privateKey, cypherText, iv } = opts;
-                const oqs = await getLiboqs();
-                const inst = await oqs.createHQC256();
-                try {
-                    const secret = inst.decapsulate(cypherText, privateKey);
-                    const algorithm: Parameters<typeof crypto.subtle.encrypt>[0] = {
-                        name: SUBTLE_ENCRYPTION_ALGORITHM,
-                        iv: iv as BufferSource,
-                    };
-                    // Mirror the SHA-256 derivation in encryptData (HQC ss = 64 B).
-                    const aesKeyBytes = await crypto.subtle.digest('SHA-256', secret as BufferSource);
-                    const key = await crypto.subtle.importKey('raw', aesKeyBytes, algorithm, false, ['decrypt']);
-                    const encryptedData = await crypto.subtle.decrypt(algorithm, key, data as BufferSource);
-                    return new Uint8Array(encryptedData);
-                } finally {
-                    inst.destroy();
-                }
-            }
-            case EncryptionTypes.frodokem: {
-                const { privateKey, cypherText, iv } = opts;
-                const oqs = await getLiboqs();
-                const inst = await oqs.createFrodoKEM976AES();
-                try {
-                    const secret = inst.decapsulate(cypherText, privateKey);
-                    const algorithm: Parameters<typeof crypto.subtle.encrypt>[0] = {
-                        name: SUBTLE_ENCRYPTION_ALGORITHM,
-                        iv: iv as BufferSource,
-                    };
-                    // Mirror the SHA-256 derivation in encryptData (FrodoKEM-976 ss = 24 B).
-                    const aesKeyBytes = await crypto.subtle.digest('SHA-256', secret as BufferSource);
-                    const key = await crypto.subtle.importKey('raw', aesKeyBytes, algorithm, false, ['decrypt']);
-                    const encryptedData = await crypto.subtle.decrypt(algorithm, key, data as BufferSource);
-                    return new Uint8Array(encryptedData);
-                } finally {
-                    inst.destroy();
-                }
+                const secret = await withLiboqsKem(opts.type, (kem) => new Uint8Array(kem.decapsulate(cypherText, privateKey)));
+                const algorithm: Parameters<typeof crypto.subtle.encrypt>[0] = {
+                    name: SUBTLE_ENCRYPTION_ALGORITHM,
+                    iv: iv as BufferSource,
+                };
+                // Mirror the SHA-256 derivation in encryptData.
+                const aesKeyBytes = await crypto.subtle.digest('SHA-256', secret as BufferSource);
+                const key = await crypto.subtle.importKey('raw', aesKeyBytes, algorithm, false, ['decrypt']);
+                const encryptedData = await crypto.subtle.decrypt(algorithm, key, data as BufferSource);
+                return new Uint8Array(encryptedData);
             }
             default:
                 return null;

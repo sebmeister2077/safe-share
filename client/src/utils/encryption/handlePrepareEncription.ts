@@ -21,6 +21,8 @@ export const encryptionsThatRequireInput = [
     EncryptionTypes.hpkeJs,
     EncryptionTypes.hqc,
     EncryptionTypes.frodokem,
+    EncryptionTypes.ntruHps,
+    EncryptionTypes.mlKem,
 ] as const;
 
 const requireInputSet = new Set<EncryptionTypes>(encryptionsThatRequireInput);

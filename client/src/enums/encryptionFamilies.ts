@@ -74,13 +74,25 @@ export const algorithmFamilies: Record<EncryptionTypes, AlgorithmClassification>
         families: [EncryptionFamily.Lattice],
         role: 'KEM',
         purpose: 'encryption',
-        detail: 'Module-LWE (ML-KEM / FIPS 203).',
+        detail: 'Kyber1024, the round-3 module-LWE submission that became ML-KEM.',
+    },
+    [EncryptionTypes.mlKem]: {
+        families: [EncryptionFamily.Lattice],
+        role: 'KEM',
+        purpose: 'encryption',
+        detail: 'ML-KEM-1024 (FIPS 203) — the standardized Kyber, from liboqs; an implementation independent of the Kyber layer.',
     },
     [EncryptionTypes.ntru]: {
         families: [EncryptionFamily.Lattice],
         role: 'KEM',
         purpose: 'encryption',
-        detail: 'NTRU ring-LWE.',
+        detail: 'Streamlined NTRU Prime (sntrup1277) — prime-degree ring with no cyclotomic structure.',
+    },
+    [EncryptionTypes.ntruHps]: {
+        families: [EncryptionFamily.Lattice],
+        role: 'KEM',
+        purpose: 'encryption',
+        detail: 'NTRU-HPS-4096-1229 — classic NTRU over the cyclotomic-style ring x^n − 1; NIST round-3 finalist.',
     },
     [EncryptionTypes.frodokem]: {
         families: [EncryptionFamily.Lattice],

@@ -81,7 +81,7 @@ When the user clicks **Send**, the sender emits `SendStarted` with the estimated
 
 ### 4. Receiver-side keygen
 
-Every cascade layer is a KEM that needs a recipient public key. The sender emits `RequestPublicRequestKey(types, nonce)`; the server forwards to the receiver. The receiver runs [`prepareKeygens`](../client/src/utils/encryption/prepareKeyGens.ts) for each requested type (Kyber, NTRU, FrodoKEM, plus HQC and McEliece on higher tiers) and stores the private halves in a `Record<EncryptionTypes, ...>` it never sends.
+Every cascade layer is a KEM that needs a recipient public key. The sender emits `RequestPublicRequestKey(types, nonce)`; the server forwards to the receiver. The receiver runs [`prepareKeygens`](../client/src/utils/encryption/prepareKeyGens.ts) for each requested type (Kyber, ML-KEM, NTRU Prime, NTRU-HPS, FrodoKEM, plus HQC and McEliece on higher tiers) and stores the private halves in a `Record<EncryptionTypes, ...>` it never sends.
 
 While that runs, the receiver pumps `KeygenProgress` events to the sender so its progress bar advances per keypair completion (Classic McEliece keygen is the dominant cost — see `/memories/repo/perf-notes.md`).
 
@@ -92,7 +92,7 @@ The public halves come back as a single `SendPublicRequestKey { keys, mac }` emi
 [`encryptMultipleTimes`](../client/src/utils/encryption/encryptData.ts) runs each layer in declared order:
 
 ```
-plaintext  →  Layer 1 (NTRU)  →  Layer 2 (Kyber)  →  Layer 3 (FrodoKEM)  →  …  →  ciphertext
+plaintext  →  Layer 1 (NTRU Prime)  →  Layer 2 (Kyber)  →  Layer 3 (FrodoKEM)  →  …  →  ciphertext
 ```
 
 Each layer wraps the previous output, so the final ciphertext is decryptable only by stacking the receiver's private keys in reverse. The cascade also returns a `layers` array with per-layer descriptors (IV, KEM ciphertext, etc.) the receiver needs.

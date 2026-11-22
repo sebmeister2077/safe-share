@@ -69,7 +69,7 @@ The WebSocket (Socket.IO) server is always used for **signaling**: room lifecycl
 
 A key distinction the design enforces: **confidentiality** (KEM + symmetric cipher) and **authenticity** (signatures) are different jobs.
 
-- **Confidentiality — layered KEMs + AEAD + HKDF combiner.** Each selected Key Encapsulation Mechanism (Kyber/ML-KEM, NTRU, FrodoKEM, HQC, McEliece) produces a shared secret with the receiver. Rather than keying each `AES-GCM` layer from its own secret in isolation, all KEM shared secrets are fed into an HKDF-based **KEM combiner** that derives a distinct per-layer key bound to *every* shared secret plus a transcript over the full algorithm list and every KEM ciphertext. An attacker must break **all** KEMs before they can peel even a single layer, and tampering with the algorithm list or any KEM ciphertext changes the derived keys (downgrade resistance).
+- **Confidentiality — layered KEMs + AEAD + HKDF combiner.** Each selected Key Encapsulation Mechanism (Kyber, ML-KEM, NTRU, NTRU Prime, FrodoKEM, HQC, McEliece) produces a shared secret with the receiver. Rather than keying each `AES-GCM` layer from its own secret in isolation, all KEM shared secrets are fed into an HKDF-based **KEM combiner** that derives a distinct per-layer key bound to *every* shared secret plus a transcript over the full algorithm list and every KEM ciphertext. An attacker must break **all** KEMs before they can peel even a single layer, and tampering with the algorithm list or any KEM ciphertext changes the derived keys (downgrade resistance).
 - **Authenticity — multi-algorithm signatures.** Signature schemes cannot encrypt, so they are not cascade layers. Instead every transfer is signed by each scheme in the sender's per-room signing identity (Dilithium always; Falcon, MAYO, superDilithium, SPHINCS+, superSPHINCS by tier), bound to the room and the receiver's keys. The fingerprint in the link (or a code read out of band) covers every signer's public key, and the receiver requires **all** signatures to verify — so forging a transfer means breaking every signature family in use, and dropping a signer changes the fingerprint. Signing is mandatory.
 - **User-selectable strength, chosen separately.** The share page has an *encryption strength* (Fast → High) and an *authentication strength* (Fast → Ultra High). Each lists every algorithm grouped by family, with its tier and cost, so unused ones show as disabled.
 - **No quantum-breakable algorithm on its own.** HPKE (P-256 ECDH) is disabled because Shor's algorithm breaks it; Ed25519 only appears inside the superDilithium / superSPHINCS hybrids.
@@ -80,8 +80,10 @@ A key distinction the design enforces: **confidentiality** (KEM + symmetric ciph
 
 | Algorithm | Family | Role | Standardization | Approx. cost |
 | --- | --- | --- | --- | --- |
-| **CRYSTALS-Kyber** (Kyber1024) | Lattice | KEM (confidentiality) | NIST **ML-KEM** (FIPS 203) | keygen ~20ms, enc/dec fast |
-| **NTRU** | Lattice | KEM (confidentiality) | NIST round finalist | keygen ~200ms, enc/dec ~20ms |
+| **CRYSTALS-Kyber** (Kyber1024) | Lattice | KEM (confidentiality) | Round-3 submission that became ML-KEM | keygen ~20ms, enc/dec fast |
+| **ML-KEM** (ML-KEM-1024) | Lattice (module-LWE) | KEM (confidentiality) | NIST **ML-KEM** (FIPS 203) | keygen + encap <1ms |
+| **NTRU Prime** (sntrup1277) | Lattice | KEM (confidentiality) | NIST round-3 alternate; used by OpenSSH | keygen ~200ms, enc/dec ~20ms |
+| **NTRU** (NTRU-HPS-4096-1229) | Lattice | KEM (confidentiality) | NIST round-3 finalist | keygen ~40ms, enc/dec ~1ms |
 | **FrodoKEM** (FrodoKEM-976-AES) | Lattice (plain LWE) | KEM (confidentiality) | ISO standardization | keygen + encap ~25ms |
 | **HQC** (HQC-256) | Code-based | KEM (confidentiality) | NIST selected backup KEM (2025) | keygen ~50ms, encap ~90ms |
 | **Classic McEliece** | Code-based | KEM (confidentiality) | NIST candidate | keygen 4–19s (very slow), enc/dec ~200ms |
@@ -93,7 +95,7 @@ A key distinction the design enforces: **confidentiality** (KEM + symmetric ciph
 | **SPHINCS+** | Hash-based | Signature (authenticity) | NIST **SLH-DSA** (FIPS 205) | keygen ~0.5s, sign ~5–14s (very slow) |
 | **superSPHINCS** | Hash-based + Ed25519 hybrid | Signature (authenticity) | — | keygen ~0.5s, sign ~5–14s (very slow) |
 
-> Tiers are cumulative and chosen separately. **Encryption:** Fast = Kyber, NTRU, FrodoKEM; Medium adds HQC; High adds Classic McEliece. **Authentication:** Fast = Dilithium, Falcon, MAYO; Medium adds superDilithium; High adds SPHINCS+; Ultra High adds superSPHINCS. The roadmap consolidates toward the standardized **ML-KEM / ML-DSA** primitives while preserving the multi-family goal.
+> Tiers are cumulative and chosen separately. **Encryption:** Fast = Kyber, ML-KEM, NTRU, NTRU Prime, FrodoKEM; Medium adds HQC; High adds Classic McEliece. **Authentication:** Fast = Dilithium, Falcon, MAYO; Medium adds superDilithium; High adds SPHINCS+; Ultra High adds superSPHINCS. The roadmap consolidates toward the standardized **ML-KEM / ML-DSA** primitives while preserving the multi-family goal.
 
 ---
 
@@ -137,7 +139,7 @@ sequenceDiagram
 
 ## Tech stack
 
-- **Client:** [Qwik](https://qwik.dev/) + Qwik City (SSR), Vite, Tailwind CSS, `socket.io-client`. PQC libraries: `crystals-kyber-js`, `@hpke/core`, `ntru`, `mceliece`, `@oqs/liboqs-js` (HQC, FrodoKEM, MAYO), `dilithium-crystals`, `superdilithium`, `falcon-crypto`, `sphincs`, `supersphincs`. Tests: Vitest. Firebase auth is planned but not yet a dependency.
+- **Client:** [Qwik](https://qwik.dev/) + Qwik City (SSR), Vite, Tailwind CSS, `socket.io-client`. PQC libraries: `crystals-kyber-js`, `@hpke/core`, `ntru`, `mceliece`, `@oqs/liboqs-js` (HQC, FrodoKEM, NTRU-HPS, ML-KEM, MAYO), `dilithium-crystals`, `superdilithium`, `falcon-crypto`, `sphincs`, `supersphincs`. Tests: Vitest. Firebase auth is planned but not yet a dependency.
 - **Server:** [NestJS](https://nestjs.com/) 11 with `@nestjs/websockets` + `@nestjs/platform-socket.io` (Socket.IO 4). Acts as the signaling/relay broker; rooms are kept in memory.
 
 ---

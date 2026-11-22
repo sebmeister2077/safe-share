@@ -12,19 +12,30 @@ Standard practice in PQ deployments today: each finalist algorithm has a differe
 
 | Family | Member(s) | Backed by (see `utils/encryption/cryptoLazy.ts`) |
 | --- | --- | --- |
-| Lattice (Module-LWE) | `crystalsKyber` | `crystals-kyber-js` (Kyber1024) |
-| Lattice (NTRU) | `ntru` | `ntru` |
+| Lattice (Module-LWE) | `crystalsKyber`, `mlKem` | `crystals-kyber-js` (round-3 Kyber1024), `@oqs/liboqs-js` (ML-KEM-1024, FIPS 203) |
+| Lattice (NTRU Prime) | `ntru` | `ntru` (Streamlined NTRU Prime, sntrup1277 — despite the package name) |
+| Lattice (NTRU) | `ntruHps` | `@oqs/liboqs-js` (NTRU-HPS-4096-1229) |
 | Lattice (LWE, Frodo) | `frodokem` | `@oqs/liboqs-js` (FrodoKEM-976-AES) |
 | Code-based | `hqc`, `mceliece` | `@oqs/liboqs-js` (HQC-256), `mceliece` |
 | Classical — **disabled** | `hpkeJs` | `@hpke/core` (DHKEM P-256, HKDF-SHA256, AES-128-GCM) |
 
-KEM layers are wrapped with WebCrypto AES-GCM keyed by the combiner below.
+KEM layers are wrapped with WebCrypto AES-GCM keyed by the combiner below. All liboqs-js KEMs go through `withLiboqsKem` in `cryptoLazy.ts` (one factory table, instance always destroyed).
+
+ML-KEM-1024 shares Kyber's module-LWE assumption, so it adds no new hardness assumption; it is there because the `crystals-kyber-js` layer is the pre-standard round-3 Kyber, and ML-KEM gives the FIPS 203 algorithm from an independent implementation (a bug in either library no longer exposes that layer). NTRU-HPS and NTRU Prime use different rings (xⁿ − 1 vs. the field-like xᵖ − x − 1), which is why both are kept.
+
+### Candidates evaluated and not added (Nov 2026)
+
+- **sntrup761** (liboqs-js) — weaker parameter set of the NTRU Prime layer already present (sntrup1277).
+- **eFrodoKEM** (liboqs-js) — ephemeral variant of FrodoKEM; same problem, same cost.
+- **BIKE** — no browser build (not in liboqs-js; no maintained npm port).
+- **NTRU+ / SMAUG-T** (Korean KpqC standards) — only single-maintainer npm ports (`kpqc`, `@killd21/kpqc`) with no review history; any library runs in the app origin and could read plaintext, so these fail the supply-chain bar.
+- **NTRU Prime pure-JS** (`@hicaru/ntrup.js`, 0.0.x) and **LNQC** (`@lanitlabs/pqc-lnqc714`, non-standard unreviewed scheme) — same reason.
 
 **HPKE is disabled.** Its P-256 ECDH is broken by Shor's algorithm on a large quantum computer, so it is in no tier and the share page shows it greyed out with that reason. The code path is kept so re-enabling it is a one-line tier change.
 
 Hash-based, multivariate and isogeny families have no encryption layer on purpose: hashes can only build signatures, no multivariate encryption scheme has survived cryptanalysis, and SIKE (isogeny) was broken in 2022. The share page lists every family with that explanation.
 
-Tiers in [`encryptionDuration.ts`](../client/src/enums/encryptionDuration.ts) (`encryptionDurationMappings`) pick which subset to cascade: `Fast` = NTRU, Kyber, FrodoKEM; `Medium` adds HQC; `High` adds Classic McEliece. `UltraHigh` adds nothing to encryption and is not offered in the encryption picker. Receiver-side keygen (McEliece) is what makes `High` slow.
+Tiers in [`encryptionDuration.ts`](../client/src/enums/encryptionDuration.ts) (`encryptionDurationMappings`) pick which subset to cascade: `Fast` = NTRU Prime, Kyber, FrodoKEM, NTRU-HPS, ML-KEM; `Medium` adds HQC; `High` adds Classic McEliece. `UltraHigh` adds nothing to encryption and is not offered in the encryption picker. Receiver-side keygen (McEliece) is what makes `High` slow.
 
 ## Order
 
@@ -34,7 +45,7 @@ Tiers are cumulative and applied in tier order (all `Fast` algorithms first, the
 
 ## KEM combiner (HKDF)
 
-The KEM layers (`ntru`, `crystalsKyber`, `mceliece`, `hqc`, `frodokem`) do **not** each key their `AES-GCM` wrap from their own shared secret in isolation — that "naive cascade" only forces an attacker to break KEMs one at a time as they peel layers. Instead, [`kemCombiner.ts`](../client/src/utils/encryption/kemCombiner.ts) derives every KEM layer key from *all* shared secrets at once:
+The KEM layers (`ntru`, `crystalsKyber`, `mceliece`, `hqc`, `frodokem`, `ntruHps`, `mlKem`) do **not** each key their `AES-GCM` wrap from their own shared secret in isolation — that "naive cascade" only forces an attacker to break KEMs one at a time as they peel layers. Instead, [`kemCombiner.ts`](../client/src/utils/encryption/kemCombiner.ts) derives every KEM layer key from *all* shared secrets at once:
 
 ```
 IKM        = label ‖ Σ_i ( type_i ‖ len(ss_i) ‖ ss_i )            // cascade order
@@ -80,13 +91,16 @@ Signature "layers" from older senders are rejected by `buildDecryptOptions`. A f
 
 ## Notable cost (sender wall time)
 
-Measured on an i7-9750H with Node 22 (browser is ~1.5–2× slower when cold); `client/scripts/bench-pq.mjs` reproduces the HQC / FrodoKEM rows:
+Measured on an i7-9750H with Node 22 (browser is ~1.5–2× slower when cold); `client/scripts/bench-pq.mjs` reproduces the liboqs rows:
 
 | Algorithm | keypair | encap | decap |
 | --- | --- | --- | --- |
 | mceliece keygen (receiver) | **4–9 s** | — | — |
 | HQC-256 | 47 ms | 91 ms | 145 ms |
 | FrodoKEM-976-AES | 23 ms | 26 ms | 25 ms |
+| NTRU-HPS-4096-1229 | 39 ms | 0.6 ms | 1.4 ms |
+| ML-KEM-1024 | <1 ms | 0.4 ms | 0.5 ms |
+| NTRU Prime sntrup1277 (`ntru`) | 105 ms | 20 ms | 5 ms |
 
 McEliece keygen dominates the high tiers' "preparing keys" phase, which is why the sender forwards `KeygenProgress` events to its own progress bar — otherwise the bar would freeze for 10+ seconds. Signing costs (SPHINCS+ ≈ 5–7 s per signature in Node) are listed in [signing-and-fingerprint.md](signing-and-fingerprint.md).
 

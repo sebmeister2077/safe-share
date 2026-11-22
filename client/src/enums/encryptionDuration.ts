@@ -34,6 +34,8 @@ export const algorithmSenderCostMs: Record<EncryptionTypes, number> = {
     [EncryptionTypes.mceliece]: 200,      // sender encrypt only; receiver keygen is the slow part (4–19 s)
     [EncryptionTypes.hqc]: 200,           // 91 ms encap (Node) → ~180 ms in browser + ~20 ms AES wrap
     [EncryptionTypes.frodokem]: 60,       // 26 ms encap (Node) → ~50 ms in browser + ~10 ms AES wrap
+    [EncryptionTypes.ntruHps]: 15,        // 0.6 ms encap (Node); module load + AES wrap dominate
+    [EncryptionTypes.mlKem]: 15,          // 0.4 ms encap (Node); module load + AES wrap dominate
     [EncryptionTypes.dilithiumCrystals]: 60,
     [EncryptionTypes.falcon]: 100,
     [EncryptionTypes.mayo]: 40,           // 19 ms sign (Node)
@@ -48,6 +50,8 @@ export const algorithmCostHint: Record<EncryptionTypes, string> = {
     [EncryptionTypes.ntru]: '~0.2 s receiver keygen',
     [EncryptionTypes.crystalsKyber]: '~0.3 s',
     [EncryptionTypes.frodokem]: '~0.1 s',
+    [EncryptionTypes.ntruHps]: '~0.1 s receiver keygen',
+    [EncryptionTypes.mlKem]: '<10 ms',
     [EncryptionTypes.hqc]: '~0.3 s',
     [EncryptionTypes.mceliece]: '4–19 s receiver keygen',
     [EncryptionTypes.dilithiumCrystals]: '~60 ms per signature',
@@ -62,10 +66,10 @@ export const algorithmCostHint: Record<EncryptionTypes, string> = {
 // for every KEM in the tier and ship public keys back. Dominated by McEliece
 // on High. UltraHigh adds no KEM, so its cost equals High.
 export const receiverKeygenCostMs: Record<EncryptionDuration, number> = {
-    [EncryptionDuration.Fast]: 4400,
-    [EncryptionDuration.Medium]: 6500,    // + ~100 ms HQC-256 keygen on top of Fast tier
-    [EncryptionDuration.High]: 24150,     // McEliece dominates; HQC/Frodo deltas are negligible here
-    [EncryptionDuration.UltraHigh]: 24150,
+    [EncryptionDuration.Fast]: 4500,      // + ~80 ms NTRU-HPS and ~1 ms ML-KEM keygen (browser) on top of the original three
+    [EncryptionDuration.Medium]: 6600,    // + ~100 ms HQC-256 keygen on top of Fast tier
+    [EncryptionDuration.High]: 24250,     // McEliece dominates; HQC/Frodo/NTRU deltas are negligible here
+    [EncryptionDuration.UltraHigh]: 24250,
 };
 
 // Rough per-tier wall-clock estimates surfaced in the picker.
@@ -77,7 +81,7 @@ export const encryptionDurationEstimates: Record<EncryptionDuration, string> = {
 };
 
 export const encryptionDurationDescriptions: Record<EncryptionDuration, string> = {
-    [EncryptionDuration.Fast]: "Three lattice KEMs built on different problems: ML-KEM (Kyber), NTRU and FrodoKEM.",
+    [EncryptionDuration.Fast]: "Five lattice KEMs over four different lattice problems: ML-KEM and Kyber (module-LWE), NTRU, NTRU Prime and FrodoKEM (plain LWE).",
     [EncryptionDuration.Medium]: "Adds HQC, a code-based KEM, so even a break of every lattice problem is not enough.",
     [EncryptionDuration.High]: "Adds Classic McEliece — the most conservative code-based KEM, with slow receiver keygen.",
     [EncryptionDuration.UltraHigh]: "Same as High: there is no further encryption algorithm worth adding.",
@@ -98,9 +102,11 @@ export const encryptionDurationsList: SelectValue<EncryptionDuration>[] = [
 // algorithm breaks it — so it is in no tier.
 export const encryptionDurationMappings = {
     [EncryptionDuration.Fast]: [
-        EncryptionTypes.ntru,           // 200ms keygen, ~20ms enc/dec
-        EncryptionTypes.crystalsKyber,  // 20ms keygen, 500ms enc/dec
+        EncryptionTypes.ntru,           // NTRU Prime sntrup1277: 200ms keygen, ~20ms enc/dec
+        EncryptionTypes.crystalsKyber,  // round-3 Kyber: 20ms keygen, 500ms enc/dec
         EncryptionTypes.frodokem,       // ~25ms keygen + encap; plain-LWE diversifier
+        EncryptionTypes.ntruHps,        // ~40ms keygen, <1ms encap; classic NTRU over x^n - 1
+        EncryptionTypes.mlKem,          // <1ms keygen + encap; FIPS 203, independent implementation from the Kyber layer
     ] as const,
     [EncryptionDuration.Medium]: [
         EncryptionTypes.hqc,            // ~50ms keygen + 90ms encap; quasi-cyclic codes

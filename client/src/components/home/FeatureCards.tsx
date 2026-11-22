@@ -3,7 +3,7 @@ import { component$ } from '@builder.io/qwik';
 const features = [
     {
         title: 'Post-quantum cascade',
-        body: 'Kyber, NTRU and FrodoKEM encrypt every send, with their secrets combined. Higher tiers add HQC and Classic McEliece from the code-based family.',
+        body: 'ML-KEM, Kyber, NTRU, NTRU Prime and FrodoKEM encrypt every send, with their secrets combined. Higher tiers add HQC and Classic McEliece from the code-based family.',
     },
     {
         title: 'Multi-signature sender identity',

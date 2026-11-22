@@ -2,15 +2,17 @@ import { EncryptionTypes } from "~/enums/encryptionTypes";
 import { encryptionsThatRequireInput, EncryptionTypesThatRequireInputs } from "./handlePrepareEncription";
 import { ArrayValues } from "~/models/UtilityTypes";
 import { $ } from "@builder.io/qwik";
-import { getHpkeSuite, getKyber1024, getLiboqs, getMceliece, getNtru } from "./cryptoLazy";
+import { getHpkeSuite, getKyber1024, getMceliece, getNtru, withLiboqsKem } from "./cryptoLazy";
 
 export const algorithmLabel: Record<EncryptionTypesThatRequireInputs, string> = {
     [EncryptionTypes.crystalsKyber]: 'CRYSTALS-Kyber',
     [EncryptionTypes.hpkeJs]: 'HPKE',
-    [EncryptionTypes.ntru]: 'NTRU',
+    [EncryptionTypes.ntru]: 'NTRU Prime',
     [EncryptionTypes.mceliece]: 'Classic McEliece',
     [EncryptionTypes.hqc]: 'HQC-256',
     [EncryptionTypes.frodokem]: 'FrodoKEM-976',
+    [EncryptionTypes.ntruHps]: 'NTRU-HPS-4096-1229',
+    [EncryptionTypes.mlKem]: 'ML-KEM-1024',
 };
 
 export type KeygenProgressEvent =
@@ -96,35 +98,16 @@ export const prepareKeygens = $(async function <Arr extends EncryptionTypesThatR
                 break;
             }
             // https://www.npmjs.com/package/@oqs/liboqs-js
-            case EncryptionTypes.hqc: {
-                const oqs = await getLiboqs();
+            case EncryptionTypes.hqc:
+            case EncryptionTypes.frodokem:
+            case EncryptionTypes.ntruHps:
+            case EncryptionTypes.mlKem: {
                 promises.push({
-                    type, keys: getPromiseValueOrNull(timedKeygen(type, index, total, moduleLoadStart, async () => {
-                        const inst = await oqs.createHQC256();
-                        try {
-                            const { publicKey, secretKey } = inst.generateKeyPair();
-                            // Detach from the WASM-managed buffers so destroy()
-                            // doesn't free memory still referenced by the caller.
+                    type, keys: getPromiseValueOrNull(timedKeygen(type, index, total, moduleLoadStart, () =>
+                        withLiboqsKem(type, (kem) => {
+                            const { publicKey, secretKey } = kem.generateKeyPair();
                             return { publicKey: new Uint8Array(publicKey), privateKey: new Uint8Array(secretKey) };
-                        } finally {
-                            inst.destroy();
-                        }
-                    }, onProgress))
-                })
-                break;
-            }
-            case EncryptionTypes.frodokem: {
-                const oqs = await getLiboqs();
-                promises.push({
-                    type, keys: getPromiseValueOrNull(timedKeygen(type, index, total, moduleLoadStart, async () => {
-                        const inst = await oqs.createFrodoKEM976AES();
-                        try {
-                            const { publicKey, secretKey } = inst.generateKeyPair();
-                            return { publicKey: new Uint8Array(publicKey), privateKey: new Uint8Array(secretKey) };
-                        } finally {
-                            inst.destroy();
-                        }
-                    }, onProgress))
+                        }), onProgress))
                 })
                 break;
             }
