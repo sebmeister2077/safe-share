@@ -1,6 +1,7 @@
 import { component$ } from '@builder.io/qwik';
 import { type DocumentHead } from '@builder.io/qwik-city';
 import { Faq, FeatureCards, FlowDiagram, Hero, PrivacyNote, StrengthTable } from '~/components/home';
+import { siteDescription } from '~/utils/seo';
 
 export default component$(() => {
     return (
@@ -17,10 +18,5 @@ export default component$(() => {
 
 export const head: DocumentHead = {
     title: 'safeshare · Post-quantum encrypted sharing in your browser',
-    meta: [
-        {
-            name: 'description',
-            content: 'Send text and files end-to-end encrypted with a cascade of post-quantum algorithms. Runs in your browser, no accounts.',
-        },
-    ],
+    meta: [{ name: 'description', content: siteDescription }],
 };

@@ -30,6 +30,7 @@ client/                      Qwik + Qwik City (SSR) + Vite + Tailwind
   src/utils/transport/       payload.ts (wire format, multi-signature envelope, identity fingerprint, file-meta validation),
                              webrtc.ts (per-receiver peers), socketUrl.ts
   src/utils/securityHeaders.ts            CSP / header builder used by the plugin
+  src/utils/seo.ts           canonical URL (origin + path only) and Open Graph/Twitter tags, rendered by components/router-head
   src/constants/             transportLimits.ts (mirrors backend), time.ts (keyExchangeTimeoutMs)
   src/enums/                 encryptionTypes, encryptionDuration (encryption + authentication tiers),
                              encryptionFamilies (family/purpose/disabled metadata for the share page), SocketEventTypes
@@ -86,7 +87,8 @@ These were established by a security audit; each has a test or was verified end-
 - **Shared contracts are duplicated by hand** and must change together: `SocketEventTypes` (client ↔ backend), `transportLimits` (client ↔ backend), socket payload shapes (gateway ↔ share/receive pages). Update `docs/room-lifecycle.md` when events change.
 - **Backend:** imports use the `src/...` path alias (jest maps it via `moduleNameMapper`). Gateway handlers call `abuseControl.consume(...)` first, then resolve room/role. Event-name rate limits live in `constants/abuse.ts`.
 - **Qwik client:** browser-only work goes in `useVisibleTask$`; non-serializable objects (sockets, keys, RTCPeerConnections, Files) go in stores via `noSerialize`; event handlers/closures passed across components are `$()`. Register socket listeners **before** emitting. Crypto libraries are only loaded through `utils/encryption/cryptoLazy.ts` (dynamic imports keep them out of SSR).
-- **Styling:** "refined dark" theme with an emerald accent. Colours, radii and type sizes are CSS variables in `client/src/global.css`; Tailwind classes (`bg-bg-card`, `border-line`, `text-fg-secondary`, `text-accent-text`…) resolve to the same variables. Never hard-code colours, and keep muted/inactive text at WCAG AA contrast (use colour, not opacity). Fonts are self-hosted via `@fontsource-variable/*` (CSP `font-src 'self'`).
+- **Styling:** "refined dark" theme with an emerald accent. Colours, radii and type sizes are CSS variables in `client/src/global.css`; Tailwind classes (`bg-bg-card`, `border-line`, `text-fg-secondary`, `text-accent-text`…) resolve to the same variables. Never hard-code colours, and keep muted/inactive text at WCAG AA contrast (use colour, not opacity). Fonts are self-hosted via `@fontsource-variable/*` (CSP `font-src 'self'`). Qwik's automatic font preloading is off (`disableFontPreload` in `vite.config.ts`, it preloaded every subset); `router-head.tsx` preloads only the Inter Latin file.
+- **Head / SEO:** page titles and descriptions come from each route's `head` export; `router-head.tsx` adds canonical, Open Graph and Twitter tags via `utils/seo.ts`. Canonical and `og:url` must never include the query or fragment (the receive link carries the join code and `#k` there). Room pages stay `noindex`.
 - **Wire format changes** (`packForWire`/`unpackFromWire`, `receiverAuth` MAC input, `CreateRoomCode`/`JoinRoom` payloads) break interoperability between deployed backend and client — ship backend and client together and call it out.
 - **Tests:** add focused tests next to the code (`*.test.ts` client, `*.spec.ts` backend) for new behaviour; prefer real crypto (Dilithium runs fine under Vitest/Node).
 
