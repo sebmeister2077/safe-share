@@ -1,44 +1,45 @@
 import { component$ } from '@builder.io/qwik';
+import SectionHeading from './SectionHeading';
 
 const steps = [
     {
-        title: 'Sender',
-        body: 'Picks a strength tier and writes a message. The browser holds it locally.',
+        title: 'Create a room',
+        body: 'You get a share link carrying a short-lived join code, your signing fingerprint and a secret in the #fragment, which browsers never send to a server.',
     },
     {
-        title: 'Room',
-        body: 'A short-lived signaling channel pairs the two browsers and exchanges public keys.',
+        title: 'Recipient opens it',
+        body: 'Their browser generates fresh post-quantum keypairs and returns only the public halves, authenticated with the link secret.',
     },
     {
-        title: 'Receiver',
-        body: 'Generates fresh keypairs locally, returns public keys, decrypts in the tab.',
+        title: 'You send',
+        body: 'Your browser encrypts with every algorithm in the cascade and signs the result with every key in your signing identity.',
+    },
+    {
+        title: 'They verify and decrypt',
+        body: 'Signatures are checked against the fingerprint from the link, then the data is decrypted locally and the private keys are discarded.',
     },
 ];
 
 export default component$(() => {
     return (
-        <section class="flex flex-col gap-4 rounded-lg border border-white/10 bg-white/5 p-5">
-            <h2 class="text-base font-medium">The flow</h2>
-            <ol class="grid gap-3 sm:grid-cols-3">
+        <section id="how-it-works" class="flex scroll-mt-24 flex-col gap-8">
+            <SectionHeading
+                eyebrow="How it works"
+                title="Two browser tabs, one encrypted handoff"
+                description="A small server pairs the two browsers and passes messages between them. Everything that matters happens on your devices."
+            />
+            <ol class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 {steps.map((step, i) => (
-                    <li
-                        key={step.title}
-                        class="relative flex flex-col gap-1 rounded-md border border-white/10 bg-black/20 p-4 text-sm"
-                    >
-                        <span class="text-xs font-mono opacity-50">step {i + 1}</span>
-                        <span class="text-base font-medium">{step.title}</span>
-                        <span class="opacity-70">{step.body}</span>
-                        {i < steps.length - 1 && (
-                            <span aria-hidden="true" class="hidden text-2xl opacity-40 sm:absolute sm:-right-3 sm:top-1/2 sm:block sm:-translate-y-1/2">
-                                →
-                            </span>
-                        )}
+                    <li key={step.title} class="flex flex-col gap-2 rounded-lg border border-line bg-bg-card p-5">
+                        <span class="font-mono text-xs font-medium text-accent-text">{String(i + 1).padStart(2, '0')}</span>
+                        <span class="font-semibold">{step.title}</span>
+                        <span class="text-sm leading-relaxed text-fg-secondary">{step.body}</span>
                     </li>
                 ))}
             </ol>
-            <p class="text-xs opacity-60">
-                Connection is peer-to-peer over WebRTC when NAT allows; otherwise the encrypted payload is relayed. Either way, the server
-                only ever sees ciphertext.
+            <p class="text-sm text-fg-muted">
+                Data travels peer-to-peer over WebRTC when the network allows; otherwise text is relayed through the server, still
+                encrypted. Either way the server only ever handles ciphertext.
             </p>
         </section>
     );

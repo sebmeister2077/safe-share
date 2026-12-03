@@ -3,6 +3,8 @@ import { component$, useServerData } from '@builder.io/qwik';
 import { QwikCityProvider, RouterOutlet, ServiceWorkerRegister } from '@builder.io/qwik-city';
 import { RouterHead } from './components/router-head/router-head';
 
+import '@fontsource-variable/inter';
+import '@fontsource-variable/jetbrains-mono';
 import './global.css';
 
 export default component$(() => {

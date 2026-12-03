@@ -96,6 +96,8 @@ Existing suites: `receiverAuth.test.ts` (MAC), `payload.test.ts` (multi-signatur
 
 **Change a size limit** — edit both `client/src/constants/transportLimits.ts` and `backend/src/constants/transportLimits.ts`, and `docs/size-limits.md`.
 
+**Change the look (colours, radii, type)** — edit the design tokens (CSS variables) in `client/src/global.css`. `tailwind.config.js` maps its theme onto those variables (`bg-bg-card`, `border-line`, `text-fg-secondary`, `text-accent-text`…), so Tailwind classes and component CSS stay in sync; don't hard-code colours. Styles shared by the share and receive pages live in `client/src/styles/room.css` (loaded with `useStylesScoped$` next to each page's own `styles.css`). Fonts (Inter, JetBrains Mono) are self-hosted through `@fontsource-variable/*`, imported in `root.tsx`. Keep muted text at WCAG AA contrast (≥ 4.5:1 on `--bg-card`) and use colour, not opacity, for inactive states.
+
 ## Troubleshooting
 
 - **Edits from scripts show `?` instead of `—`, `…`, `→`:** PowerShell pipes re-encode non-ASCII. Write the script to a UTF-8 file and run it, or use an editor.
@@ -104,4 +106,5 @@ Existing suites: `receiverAuth.test.ts` (MAC), `payload.test.ts` (multi-signatur
 - **Receiver says the link expired:** codes last 5 minutes; copy a fresh link from the sender page.
 - **Receive page says the link doesn't identify the sender:** the link lacks `fp`/`fp-mode` (e.g. hand-edited); signing is mandatory.
 - **Preview returns 404 / connection refused right after start:** wait for `vite preview` to print its URL.
+- **CSP blocks a `data:font/woff2` URL:** Vite inlines small assets as `data:` URIs, which `font-src 'self'` rejects. `build.assetsInlineLimit` in `client/vite.config.ts` keeps fonts as files; don't loosen the CSP instead.
 - **`client/.vercel/output`** is a stale local artifact from an old Vercel adapter; ignore it.

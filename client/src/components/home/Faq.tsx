@@ -1,4 +1,5 @@
 import { component$ } from '@builder.io/qwik';
+import SectionHeading from './SectionHeading';
 
 const items: { q: string; a: string }[] = [
     {
@@ -7,11 +8,11 @@ const items: { q: string; a: string }[] = [
     },
     {
         q: 'How long does a link stay valid?',
-        a: 'Only while both peers have the page open. Close the sender tab and the room is gone — there is nothing on the server to expire.',
+        a: "A link admits new receivers for 5 minutes; after that the sender's page automatically generates a fresh one. The room itself only exists while the sender's tab is open — close it and the room is gone. Nothing is kept on the server.",
     },
     {
         q: 'Is there a size limit?',
-        a: 'No hard cap when using peer-to-peer, 1MB limit when using the relay, but everything runs in the browser, so multi-hundred-MB transfers will spike CPU and memory. Stick to documents, secrets, and small files.',
+        a: "Text sent through the server relay is limited to 1 MB; over a peer-to-peer link there is no relay limit. Files always go peer-to-peer and are capped at 100 MB. Everything runs in the browser, so large files use noticeable CPU and memory — stick to documents, secrets and small files.",
     },
     {
         q: 'What about security?',
@@ -22,7 +23,7 @@ const items: { q: string; a: string }[] = [
         a: 'This is not really designed for that, but it should work if you open the same link on both devices at the same time. Just make sure to copy the link from one device to the other before opening it anywhere.',
     },
     {
-        q: 'What if i want to share a huge file?',
+        q: 'What if I want to share a huge file?',
         a: 'This tool is really meant for small secrets. For larger files you might want to encrypt the whole file using whatever tool you like, then share the decryption key with this.',
     },
     {
@@ -42,16 +43,29 @@ const items: { q: string; a: string }[] = [
 
 export default component$(() => {
     return (
-        <section class="flex flex-col gap-3">
-            <h2 class="text-base font-medium">FAQ</h2>
-            <div class="flex flex-col gap-2">
+        <section id="faq" class="flex scroll-mt-24 flex-col gap-8">
+            <SectionHeading eyebrow="FAQ" title="Questions people ask" />
+            <div class="divide-y divide-line overflow-hidden rounded-lg border border-line bg-bg-card">
                 {items.map((item) => (
-                    <details key={item.q} class="group rounded-md border border-white/10 bg-white/5 p-4 text-sm">
-                        <summary class="cursor-pointer list-none font-medium marker:hidden">
-                            <span class="mr-2 inline-block w-3 text-xs opacity-50 group-open:rotate-90">▶</span>
+                    <details key={item.q} class="group">
+                        <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-4 font-medium transition-colors hover:bg-bg-hover [&::-webkit-details-marker]:hidden">
                             {item.q}
+                            <svg
+                                width="16"
+                                height="16"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                class="flex-none text-fg-muted transition-transform group-open:rotate-180"
+                                aria-hidden="true"
+                            >
+                                <path d="m6 9 6 6 6-6" />
+                            </svg>
                         </summary>
-                        <p class="mt-2 opacity-75">{item.a}</p>
+                        <p class="px-5 pb-5 text-sm leading-relaxed text-fg-secondary">{item.a}</p>
                     </details>
                 ))}
             </div>

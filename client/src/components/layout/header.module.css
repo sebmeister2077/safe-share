@@ -1,0 +1,103 @@
+.header {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    background: rgba(9, 9, 11, 0.8);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border-soft);
+}
+
+.inner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    max-width: 1040px;
+    height: var(--header-height);
+    margin: 0 auto;
+    padding: 0 20px;
+}
+
+.brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    color: var(--text-primary);
+    font-weight: 600;
+    font-size: 1rem;
+    letter-spacing: -0.01em;
+}
+
+.brand:hover {
+    color: var(--text-primary);
+}
+
+.mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border-radius: var(--radius-md);
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    color: var(--accent-text);
+}
+
+.nav {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.navLink {
+    padding: 6px 12px;
+    border-radius: var(--radius-sm);
+    color: var(--text-secondary);
+    font-size: var(--text-md);
+    font-weight: 500;
+    transition: color 0.15s, background-color 0.15s;
+}
+
+.navLink:hover {
+    color: var(--text-primary);
+    background-color: var(--bg-hover);
+}
+
+.cta {
+    margin-left: 8px;
+    padding: 6px 14px;
+    border-radius: var(--radius-md);
+    background: var(--accent);
+    color: var(--accent-fg);
+    font-size: var(--text-md);
+    font-weight: 600;
+    transition: background-color 0.15s;
+}
+
+.cta:hover {
+    background: var(--accent-hover);
+    color: var(--accent-fg);
+}
+
+.ctaActive {
+    background: var(--bg-raised);
+    color: var(--text-primary);
+    border: 1px solid var(--border-strong);
+}
+
+.ctaActive:hover {
+    background: var(--bg-raised-hover);
+    color: var(--text-primary);
+}
+
+@media (max-width: 560px) {
+    .navLink {
+        display: none;
+    }
+
+    .inner {
+        padding: 0 16px;
+    }
+}

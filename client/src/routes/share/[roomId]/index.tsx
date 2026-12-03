@@ -9,10 +9,11 @@ import {
     useStylesScoped$,
     type QwikSubmitEvent,
 } from '@builder.io/qwik';
-import { useLocation } from '@builder.io/qwik-city';
+import { type DocumentHead, useLocation } from '@builder.io/qwik-city';
 import { type Socket, io } from 'socket.io-client';
 import { notifyError, notifySuccess } from '~/utils/notify';
 import { EncryptionTypes, getTextForEncriptionType } from '~/enums/encryptionTypes';
+import roomStyles from '~/styles/room.css?inline';
 import styles from './styles.css?inline';
 import { SocketEventTypes } from '~/enums/SocketEventTypes';
 import { type EncryptDataInput, encryptMultipleTimes } from '~/utils/encryption/encryptData';
@@ -102,6 +103,7 @@ function buildShareUrl(opts: {
 }
 
 export default component$(() => {
+    useStylesScoped$(roomStyles);
     useStylesScoped$(styles);
     const loc = useLocation();
     // `peers` holds one WebRTC connection per receiver socket; `channel` is the
@@ -896,21 +898,25 @@ export default component$(() => {
 
             <form preventdefault:submit class="surface stack" onSubmit$={handleSendContentsSubmit$}>
                 <div class="row gap">
-                    <Button
-                        type="button"
-                        variant={shareMode.value === 'text' ? 'primary' : 'ghost'}
-                        onClick$={$(() => (shareMode.value = 'text'))}
-                    >
-                        Text
-                    </Button>
-                    <Button
-                        type="button"
-                        variant={shareMode.value === 'file' ? 'primary' : 'ghost'}
-                        onClick$={$(() => (shareMode.value = 'file'))}
-                        disabled={!channelOpen}
-                    >
-                        File
-                    </Button>
+                    <div class="segmented" role="group" aria-label="What to send">
+                        <button
+                            type="button"
+                            class={`segmented__item${shareMode.value === 'text' ? ' segmented__item--active' : ''}`}
+                            aria-pressed={shareMode.value === 'text'}
+                            onClick$={$(() => (shareMode.value = 'text'))}
+                        >
+                            Text
+                        </button>
+                        <button
+                            type="button"
+                            class={`segmented__item${shareMode.value === 'file' ? ' segmented__item--active' : ''}`}
+                            aria-pressed={shareMode.value === 'file'}
+                            onClick$={$(() => (shareMode.value = 'file'))}
+                            disabled={!channelOpen}
+                        >
+                            File
+                        </button>
+                    </div>
                     {shareMode.value === 'file' && !channelOpen && (
                         <span class="muted small">File mode is disabled until the peer link is up.</span>
                     )}
@@ -1049,13 +1055,15 @@ export default component$(() => {
                             format={fingerprintFormat.value}
                             onFormatChange$={$((next: FingerprintFormat) => (fingerprintFormat.value = next))}
                         />
-                        <p class="hint">
-                            <strong>When to switch:</strong> the URL form goes wherever the link goes — if you're forwarding the link
-                            through email, chat, or a server you don't fully trust, an attacker on that channel sees the fingerprint and
-                            can't be caught swapping it. Pick <em>Numeric</em> or <em>Alphanumeric</em> when you can read the code aloud in
-                            a meeting, on a call, or in person; the link stays clean and the verification check moves to a channel the
-                            attacker isn't on.
-                        </p>
+                        <details class="tip">
+                            <summary>When should I use Numeric or Alphanumeric?</summary>
+                            <p>
+                                The URL form goes wherever the link goes — if you're forwarding the link through email, chat, or a server
+                                you don't fully trust, an attacker on that channel sees the fingerprint and can't be caught swapping it.
+                                Pick <em>Numeric</em> or <em>Alphanumeric</em> when you can read the code aloud in a meeting, on a call, or
+                                in person; the link stays clean and the verification check moves to a channel the attacker isn't on.
+                            </p>
+                        </details>
                     </div>
                 </fieldset>
 
@@ -1084,9 +1092,9 @@ export default component$(() => {
                     </div>
                 )}
 
-                <div class="row gap">
+                <div class="send-row">
                     <Button type="submit" disabled={sendDisabled || overRelayLimit}>
-                        {isEncrypting.value ? 'Encrypting & sending…' : shareMode.value === 'file' ? 'Send file' : 'Send Contents'}
+                        {isEncrypting.value ? 'Encrypting & sending…' : shareMode.value === 'file' ? 'Send file' : 'Send securely'}
                     </Button>
                     {isEncrypting.value && (
                         <Button type="button" variant="danger" onClick$={handleAbortClick$}>
@@ -1121,3 +1129,8 @@ export default component$(() => {
         </div>
     );
 });
+
+export const head: DocumentHead = {
+    title: 'Share a secret · safeshare',
+    meta: [{ name: 'robots', content: 'noindex' }],
+};

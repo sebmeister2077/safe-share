@@ -5,4 +5,3 @@ export { default as FeatureCards } from './FeatureCards';
 export { default as StrengthTable } from './StrengthTable';
 export { default as PrivacyNote } from './PrivacyNote';
 export { default as Faq } from './Faq';
-export { default as LinksSection } from './LinksSection';

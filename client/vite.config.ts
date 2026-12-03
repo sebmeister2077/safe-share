@@ -42,6 +42,11 @@ const liboqsStaticImports = (): Plugin => ({
 export default defineConfig(() => {
     return {
         plugins: [liboqsStaticImports(), qwikCity(), qwikVite(), tsconfigPaths(), vanillaExtractPlugin()],
+        build: {
+            // Vite inlines small assets as data: URIs, but the CSP only allows `font-src 'self'`,
+            // so fonts must always be emitted as files. Returning undefined keeps the default for everything else.
+            assetsInlineLimit: (filePath: string) => (/\.(woff2?|ttf|otf)$/.test(filePath) ? false : undefined),
+        },
         preview: {
             headers: {
                 'Cache-Control': 'public, max-age=600',

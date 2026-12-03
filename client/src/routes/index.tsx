@@ -1,27 +1,26 @@
 import { component$ } from '@builder.io/qwik';
 import { type DocumentHead } from '@builder.io/qwik-city';
-import { Faq, FeatureCards, FlowDiagram, Hero, LinksSection, PrivacyNote, StrengthTable } from '~/components/home';
+import { Faq, FeatureCards, FlowDiagram, Hero, PrivacyNote, StrengthTable } from '~/components/home';
 
 export default component$(() => {
     return (
-        <div class="mx-auto flex max-w-3xl flex-col gap-10 p-6 text-white sm:p-10">
+        <div class="mx-auto flex w-full max-w-5xl flex-col gap-20 px-5 pb-8 pt-14 sm:gap-24 sm:pt-20">
             <Hero />
-            {/* <FlowDiagram /> */}
+            <FlowDiagram />
             <FeatureCards />
             <StrengthTable />
             <PrivacyNote />
             <Faq />
-            {/* <LinksSection /> */}
         </div>
     );
 });
 
 export const head: DocumentHead = {
-    title: 'Safe file share',
+    title: 'safeshare · Post-quantum encrypted sharing in your browser',
     meta: [
         {
             name: 'description',
-            content: 'Browser-only post-quantum encrypted text and file sharing.',
+            content: 'Send text and files end-to-end encrypted with a cascade of post-quantum algorithms. Runs in your browser, no accounts.',
         },
     ],
 };

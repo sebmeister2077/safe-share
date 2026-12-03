@@ -20,6 +20,9 @@ client/                      Qwik + Qwik City (SSR) + Vite + Tailwind
   src/routes/share/[roomId]/index.tsx     sender page (room setup, key request, encrypt, send)
   src/routes/receive/[roomId]/index.tsx   receiver page (link parsing, keygen, verify, decrypt)
   src/routes/plugin@security-headers.ts   per-request CSP nonce + HSTS etc. for every SSR response
+  src/global.css             design tokens (CSS variables) — tailwind.config.js maps onto them
+  src/styles/room.css        styles shared by the share and receive pages
+  src/components/layout/     header, footer, logo; src/constants/links.ts holds the public repo/docs URLs
   src/utils/encryption/      encryptData / decryptData (KEM cascade), kemCombiner (HKDF), prepareKeyGens,
                              signatures (detached sign/verify for every signature scheme),
                              handlePrepareEncription (sender key request), receiverAuth (link secret + MAC),
@@ -83,6 +86,7 @@ These were established by a security audit; each has a test or was verified end-
 - **Shared contracts are duplicated by hand** and must change together: `SocketEventTypes` (client ↔ backend), `transportLimits` (client ↔ backend), socket payload shapes (gateway ↔ share/receive pages). Update `docs/room-lifecycle.md` when events change.
 - **Backend:** imports use the `src/...` path alias (jest maps it via `moduleNameMapper`). Gateway handlers call `abuseControl.consume(...)` first, then resolve room/role. Event-name rate limits live in `constants/abuse.ts`.
 - **Qwik client:** browser-only work goes in `useVisibleTask$`; non-serializable objects (sockets, keys, RTCPeerConnections, Files) go in stores via `noSerialize`; event handlers/closures passed across components are `$()`. Register socket listeners **before** emitting. Crypto libraries are only loaded through `utils/encryption/cryptoLazy.ts` (dynamic imports keep them out of SSR).
+- **Styling:** "refined dark" theme with an emerald accent. Colours, radii and type sizes are CSS variables in `client/src/global.css`; Tailwind classes (`bg-bg-card`, `border-line`, `text-fg-secondary`, `text-accent-text`…) resolve to the same variables. Never hard-code colours, and keep muted/inactive text at WCAG AA contrast (use colour, not opacity). Fonts are self-hosted via `@fontsource-variable/*` (CSP `font-src 'self'`).
 - **Wire format changes** (`packForWire`/`unpackFromWire`, `receiverAuth` MAC input, `CreateRoomCode`/`JoinRoom` payloads) break interoperability between deployed backend and client — ship backend and client together and call it out.
 - **Tests:** add focused tests next to the code (`*.test.ts` client, `*.spec.ts` backend) for new behaviour; prefer real crypto (Dilithium runs fine under Vitest/Node).
 
@@ -97,6 +101,7 @@ These were established by a security audit; each has a test or was verified end-
 - **PowerShell → Python/Node pipes mangle non-ASCII** (em dashes, `…`, `→` become `?`). When scripting edits on Windows, write the script to a UTF-8 file and run it, or use the editor tools; then grep the diff for stray `?`.
 - Files are stored LF in git and checked out CRLF on Windows; that's expected.
 - `vite dev` has no CSP and different timing; reproduce security/hydration issues with the **preview build**.
+- Vite inlines small assets as `data:` URIs, which the CSP blocks for fonts; `build.assetsInlineLimit` in `client/vite.config.ts` keeps font files external — don't relax `font-src` instead.
 - The first signature verification in a tab loads the Dilithium WASM (slow). Receiver data-channel frames are processed through an ordered queue for this reason — don't bypass it.
 - socket.io-client buffers emits while disconnected and replays them on reconnect; the sender disables Send while disconnected and both pages rebuild their room state on `socket.io.on('reconnect')`.
 - `prepareKeyGens` WASM keygens can't be interrupted; the abort signal only stops the wait.

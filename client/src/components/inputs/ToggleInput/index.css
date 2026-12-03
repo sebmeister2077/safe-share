@@ -25,7 +25,7 @@
     height: 22px;
     margin-top: 2px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.12);
+    background: var(--border-strong);
     border: 1px solid var(--border-strong);
     transition: background-color 0.18s ease, border-color 0.18s ease;
 }
@@ -49,11 +49,11 @@
 
 .toggle__input:checked+.toggle__track .toggle__thumb {
     transform: translateX(16px);
-    background: #fff;
+    background: var(--accent-fg);
 }
 
 .toggle__input:focus-visible+.toggle__track {
-    box-shadow: 0 0 0 3px var(--accent-soft);
+    box-shadow: var(--focus-ring);
 }
 
 .toggle__input:disabled+.toggle__track {

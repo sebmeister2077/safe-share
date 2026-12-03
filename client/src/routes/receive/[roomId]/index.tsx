@@ -1,5 +1,5 @@
 import { $, component$, type NoSerialize, noSerialize, useSignal, useStore, useStylesScoped$, useVisibleTask$ } from '@builder.io/qwik';
-import { useLocation } from '@builder.io/qwik-city';
+import { type DocumentHead, useLocation } from '@builder.io/qwik-city';
 import { io, type Socket } from 'socket.io-client';
 import { getHpkeSuite } from '~/utils/encryption/cryptoLazy';
 import { buildDecryptOptions, dencryptMultipleData } from '~/utils/encryption/decryptData';
@@ -33,6 +33,7 @@ import FingerprintDisplay from '~/components/fingerprint/FingerprintDisplay';
 import { type EncryptionDuration, encryptionDurationEstimates, formatDurationMs } from '~/enums/encryptionDuration';
 import { formatBytes } from '~/constants/transportLimits';
 import { resolveSocketUrl } from '~/utils/transport/socketUrl';
+import roomStyles from '~/styles/room.css?inline';
 import styles from './styles.css?inline';
 
 type ReceiveStatus =
@@ -53,6 +54,7 @@ type RoomStatePayload = { participantCount: number; hasSender: boolean; receiver
 type SendStartedPayload = { encryptionDuration: EncryptionDuration; estimatedMs: number; startedAt: number };
 
 export default component$(() => {
+    useStylesScoped$(roomStyles);
     useStylesScoped$(styles);
     const loc = useLocation();
     const socketStore = useStore<{ socket: NoSerialize<Socket> | null }>({ socket: null });
@@ -876,3 +878,8 @@ export default component$(() => {
         </div>
     );
 });
+
+export const head: DocumentHead = {
+    title: 'Receive a secret · safeshare',
+    meta: [{ name: 'robots', content: 'noindex' }],
+};

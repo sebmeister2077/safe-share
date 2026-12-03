@@ -33,12 +33,13 @@ export default component$(() => {
     });
 
     return (
-        <form preventdefault:submit class="flex flex-col gap-2" onSubmit$={handleSubmit$}>
+        <form preventdefault:submit class="flex flex-col gap-2 sm:flex-row" onSubmit$={handleSubmit$}>
             <input
                 type="text"
                 name="link"
                 placeholder="https://…/receive/…?code=…"
-                class="rounded-md border border-white/15 bg-black/30 px-3 py-2 text-sm text-white placeholder:opacity-40 focus:border-white/40 focus:outline-none"
+                aria-label="Share link"
+                class="w-full min-w-0 flex-1 rounded-md border border-line-strong bg-bg-inset px-3 py-2 font-mono text-sm text-fg placeholder:text-fg-muted focus:border-accent focus:outline-none focus:ring-[3px] focus:ring-accent-soft"
                 autoComplete="off"
                 spellcheck={false}
             />

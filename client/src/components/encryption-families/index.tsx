@@ -16,7 +16,7 @@ function statusLabel(algo: AlgorithmEntry): string {
     return algo.status === 'active' ? 'Active' : 'Not used';
 }
 
-export default component$<Props>(({ purpose, duration, title, defaultOpen = true }) => {
+export default component$<Props>(({ purpose, duration, title, defaultOpen = false }) => {
     useStylesScoped$(styles);
     const open = useSignal(defaultOpen);
     const coverage = getFamilyCoverage(purpose, duration);
@@ -53,7 +53,7 @@ export default component$<Props>(({ purpose, duration, title, defaultOpen = true
                                             aria-label={`${entry.meta.label} on Wikipedia`}
                                             onClick$={$((e: Event) => e.stopPropagation())}
                                         >
-                                            wiki↗
+                                            wiki ↗
                                         </a>
                                     </span>
                                     {entry.algorithms.length > 0 ? (

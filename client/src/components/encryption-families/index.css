@@ -1,9 +1,9 @@
 .families {
     display: flex;
     flex-direction: column;
-    border-radius: 12px;
+    border-radius: var(--radius-md);
     border: 1px solid var(--border-soft);
-    background: rgba(255, 255, 255, 0.03);
+    background: var(--bg-subtle);
     overflow: hidden;
 }
 
@@ -13,17 +13,18 @@
     justify-content: space-between;
     gap: 12px;
     width: 100%;
-    padding: 12px 16px;
+    padding: 10px 14px;
     background: transparent;
     border: 0;
     color: inherit;
     cursor: pointer;
     text-align: left;
     font: inherit;
+    transition: background-color 0.15s;
 }
 
 .families__toggle:hover {
-    background: rgba(255, 255, 255, 0.04);
+    background: var(--bg-hover);
 }
 
 .families__title {
@@ -33,32 +34,33 @@
 }
 
 .families__label {
-    font-size: 0.85rem;
+    font-size: var(--text-sm);
     font-weight: 500;
     color: var(--text-primary);
 }
 
 .families__sub {
-    font-size: 0.72rem;
+    font-size: var(--text-xs);
     color: var(--text-muted);
 }
 
 .families__chev {
     flex-shrink: 0;
-    width: 14px;
-    height: 14px;
-    border-right: 2px solid var(--text-secondary);
-    border-bottom: 2px solid var(--text-secondary);
-    transform: rotate(-45deg);
-    transition: transform 0.2s ease;
+    width: 8px;
+    height: 8px;
+    margin-right: 4px;
+    border-right: 1.5px solid var(--text-secondary);
+    border-bottom: 1.5px solid var(--text-secondary);
+    transform: rotate(45deg);
+    transition: transform 0.15s ease;
 }
 
 .families__chev--open {
-    transform: rotate(45deg);
+    transform: rotate(-135deg);
 }
 
 .families__body {
-    padding: 0 16px 14px;
+    padding: 0 14px 14px;
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -85,19 +87,18 @@
     flex-direction: column;
     gap: 6px;
     padding: 10px 12px;
-    border-radius: 10px;
+    border-radius: var(--radius-md);
     border: 1px solid var(--border-soft);
-    background: rgba(255, 255, 255, 0.02);
+    background: var(--bg-card);
 }
 
 .family--on {
-    border-color: rgba(52, 211, 153, 0.35);
-    background: rgba(52, 211, 153, 0.06);
+    border-color: var(--accent-border);
 }
 
 .family--off {
-    opacity: 0.55;
     border-style: dashed;
+    background: transparent;
 }
 
 .family__head {
@@ -108,49 +109,53 @@
 }
 
 .family__name {
-    font-size: 0.88rem;
+    font-size: var(--text-md);
     font-weight: 600;
     color: var(--text-primary);
 }
 
+.family--off .family__name {
+    color: var(--text-secondary);
+}
+
 .family__wiki {
     margin-left: 6px;
-    font-size: 0.7rem;
+    font-size: var(--text-2xs);
     font-weight: 500;
-    color: var(--accent);
-    text-decoration: none;
-    border-bottom: 1px dashed currentColor;
+    color: var(--text-muted);
 }
 
 .family__wiki:hover {
-    color: var(--text-primary);
+    color: var(--accent-text);
 }
 
 .family__count {
-    font-size: 0.72rem;
+    font-size: var(--text-xs);
     color: var(--success);
     font-variant-numeric: tabular-nums;
 }
 
+.family--off .family__count {
+    color: var(--text-muted);
+}
+
 .family__missing {
-    font-size: 0.72rem;
-    color: var(--warn);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
+    font-size: var(--text-xs);
+    color: var(--text-muted);
 }
 
 .family__blurb {
     margin: 0;
-    font-size: 0.76rem;
+    font-size: var(--text-xs);
     color: var(--text-muted);
-    line-height: 1.4;
+    line-height: 1.45;
 }
 
 .family__note {
     margin: 0;
-    font-size: 0.74rem;
+    font-size: var(--text-xs);
     color: var(--warn);
-    line-height: 1.4;
+    line-height: 1.45;
 }
 
 .family__algos {
@@ -159,7 +164,7 @@
     padding: 0;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 4px;
 }
 
 .algo {
@@ -167,25 +172,13 @@
     flex-wrap: wrap;
     align-items: baseline;
     gap: 6px;
-    font-size: 0.78rem;
-    padding: 4px 6px;
-    border-radius: 6px;
+    font-size: var(--text-xs);
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
 }
 
 .algo--active {
-    background: rgba(52, 211, 153, 0.08);
-}
-
-.algo--inactive {
-    opacity: 0.5;
-}
-
-.algo--disabled {
-    opacity: 0.6;
-}
-
-.algo--disabled .algo__name {
-    text-decoration: line-through;
+    background: var(--accent-soft);
 }
 
 .algo__name {
@@ -193,37 +186,45 @@
     font-weight: 500;
 }
 
+.algo--inactive .algo__name,
+.algo--disabled .algo__name {
+    color: var(--text-secondary);
+}
+
+.algo--disabled .algo__name {
+    text-decoration: line-through;
+}
+
 .algo__tier,
 .algo__role,
 .algo__state {
-    font-size: 0.66rem;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    border-radius: 999px;
-    padding: 1px 6px;
+    font-size: var(--text-2xs);
+    font-weight: 500;
+    border-radius: 4px;
+    padding: 0 6px;
     border: 1px solid var(--border-strong);
     color: var(--text-secondary);
 }
 
-/* Tier colours: green (Fast) → red (Ultra High). */
+/* Tier colours: green (Fast) to red (Ultra High). */
 .algo__tier--1 {
-    color: #34d399;
-    border-color: rgba(52, 211, 153, 0.5);
+    color: var(--success);
+    border-color: var(--success-border);
 }
 
 .algo__tier--2 {
-    color: #60a5fa;
-    border-color: rgba(96, 165, 250, 0.5);
+    color: var(--info);
+    border-color: var(--info-border);
 }
 
 .algo__tier--3 {
-    color: #fbbf24;
-    border-color: rgba(251, 191, 36, 0.5);
+    color: var(--warn);
+    border-color: var(--warn-border);
 }
 
 .algo__tier--4 {
-    color: #f87171;
-    border-color: rgba(248, 113, 113, 0.5);
+    color: var(--danger);
+    border-color: var(--danger-border);
 }
 
 .algo__tier--off {
@@ -236,18 +237,18 @@
 
 .algo__state--active {
     color: var(--success);
-    border-color: currentColor;
+    border-color: var(--success-border);
     border-style: solid;
 }
 
 .algo__state--disabled {
     color: var(--warn);
-    border-color: currentColor;
+    border-color: var(--warn-border);
 }
 
 .algo__cost {
     margin-left: auto;
-    font-size: 0.7rem;
+    font-size: var(--text-2xs);
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
 }
@@ -255,7 +256,8 @@
 .algo__detail {
     flex-basis: 100%;
     color: var(--text-muted);
-    font-size: 0.72rem;
+    font-size: var(--text-xs);
+    line-height: 1.45;
 }
 
 .algo--disabled .algo__detail {

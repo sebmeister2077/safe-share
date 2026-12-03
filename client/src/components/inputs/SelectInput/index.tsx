@@ -36,7 +36,7 @@ export default component$(<Id extends string | number = string>({ name, label = 
     });
 
     return (
-        <label for={id} class="flex flex-col gap-1">
+        <label for={id}>
             <span>{label}</span>
             <select
                 name={name}
@@ -45,8 +45,6 @@ export default component$(<Id extends string | number = string>({ name, label = 
                 disabled={disabled}
                 onChange$={handleChange$}
                 value={current as string | number | undefined}
-                class="rounded px-2 py-1"
-                style={{ backgroundColor: '#1f2937' }}
             >
                 {values.map((val) => (
                     <option key={val.id} value={val.id}>
@@ -54,7 +52,7 @@ export default component$(<Id extends string | number = string>({ name, label = 
                     </option>
                 ))}
             </select>
-            {activeDescription && <span class="text-sm opacity-70">{activeDescription}</span>}
+            {activeDescription && <span class="description">{activeDescription}</span>}
         </label>
     );
 });

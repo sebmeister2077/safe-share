@@ -1,28 +1,47 @@
 import { component$ } from '@builder.io/qwik';
+import SectionHeading from './SectionHeading';
 
 const points = [
     { label: 'No accounts', body: 'No login, no email, nothing tied to your identity.' },
-    { label: 'No plaintext storage', body: 'Server only ever sees opaque ciphertext for the seconds the room is open.' },
-    { label: 'No persistent room', body: 'Rooms vanish when both peers leave. Nothing is written to disk.' },
+    { label: 'No plaintext storage', body: 'The server only ever sees opaque ciphertext for the seconds the room is open.' },
+    { label: 'No persistent room', body: 'Rooms vanish when the sender leaves. Nothing is written to disk.' },
     { label: 'Out-of-band trust', body: 'The fingerprint in the link lets the receiver detect a swapped sender key.' },
 ];
 
 export default component$(() => {
     return (
-        <section class="flex flex-col gap-3 rounded-lg border border-white/10 bg-white/5 p-5">
-            <h2 class="text-base font-medium">What we do not see</h2>
-            <ul class="grid gap-2 sm:grid-cols-2">
-                {points.map((p) => (
-                    <li key={p.label} class="flex flex-col gap-0.5 text-sm">
-                        <span class="font-medium">{p.label}</span>
-                        <span class="opacity-70">{p.body}</span>
-                    </li>
-                ))}
-            </ul>
-            <p class="text-xs opacity-60">
-                Caveat: the host serving these static files still sees your IP and TLS metadata, like any web app. Self-host the client if
-                that matters.
-            </p>
+        <section class="flex flex-col gap-8">
+            <SectionHeading eyebrow="Privacy" title="What we don't see" />
+            <div class="rounded-lg border border-line bg-bg-card p-6">
+                <ul class="grid gap-5 sm:grid-cols-2">
+                    {points.map((p) => (
+                        <li key={p.label} class="flex gap-3">
+                            <svg
+                                width="18"
+                                height="18"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                class="mt-0.5 flex-none text-accent-text"
+                                aria-hidden="true"
+                            >
+                                <path d="M20 6 9 17l-5-5" />
+                            </svg>
+                            <div class="flex flex-col gap-0.5 text-sm">
+                                <span class="font-semibold">{p.label}</span>
+                                <span class="leading-relaxed text-fg-secondary">{p.body}</span>
+                            </div>
+                        </li>
+                    ))}
+                </ul>
+                <p class="mt-6 border-t border-line pt-4 text-sm text-fg-muted">
+                    Caveat: the host serving these files still sees your IP address and TLS metadata, like any website. Self-host the
+                    client if that matters to you.
+                </p>
+            </div>
         </section>
     );
 });

@@ -4,9 +4,8 @@
     justify-content: center;
     background: #ffffff;
     padding: 10px;
-    border-radius: 12px;
+    border-radius: var(--radius-md);
     border: 1px solid var(--border-soft);
-    box-shadow: 0 1px 0 rgba(0, 0, 0, 0.05);
 }
 
 .qr canvas {
@@ -17,6 +16,6 @@
 
 .qr__error {
     margin: 6px 0 0;
-    font-size: 0.75rem;
+    font-size: var(--text-xs);
     color: var(--text-muted);
 }
