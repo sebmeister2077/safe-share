@@ -35,6 +35,35 @@ const COMBINER_LABEL_BYTES = new TextEncoder().encode(COMBINER_LABEL);
 export const COMBINER_IV_BYTES = 12;
 
 export type KemEncapResult = { sharedSecret: Uint8Array; cypherText: Uint8Array };
+export type KemKeyPair = { publicKey: Uint8Array; privateKey: Uint8Array };
+
+export async function kemGenerateKeyPair(type: EncryptionTypes): Promise<KemKeyPair> {
+    switch (type) {
+        case EncryptionTypes.ntru: {
+            const { publicKey, privateKey } = await (await getNtru()).keyPair();
+            return { publicKey: new Uint8Array(publicKey), privateKey: new Uint8Array(privateKey) };
+        }
+        case EncryptionTypes.mceliece: {
+            const { publicKey, privateKey } = await (await getMceliece()).keyPair();
+            return { publicKey: new Uint8Array(publicKey), privateKey: new Uint8Array(privateKey) };
+        }
+        case EncryptionTypes.crystalsKyber: {
+            const Kyber1024 = await getKyber1024();
+            const [publicKey, privateKey] = await new Kyber1024().generateKeyPair();
+            return { publicKey: new Uint8Array(publicKey), privateKey: new Uint8Array(privateKey) };
+        }
+        case EncryptionTypes.hqc:
+        case EncryptionTypes.frodokem:
+        case EncryptionTypes.ntruHps:
+        case EncryptionTypes.mlKem:
+            return withLiboqsKem(type, (kem) => {
+                const { publicKey, secretKey } = kem.generateKeyPair();
+                return { publicKey: new Uint8Array(publicKey), privateKey: new Uint8Array(secretKey) };
+            });
+        default:
+            throw new Error(`kemGenerateKeyPair called with non-KEM type ${EncryptionTypes[type]}`);
+    }
+}
 
 // Encapsulate against the receiver's public key. KEM encapsulation is
 // data-independent, so the cascade pre-runs every layer's encapsulation up

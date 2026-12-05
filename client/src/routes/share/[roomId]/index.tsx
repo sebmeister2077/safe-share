@@ -47,9 +47,13 @@ import {
     getCascadingEncryptionTypesForDuration,
     encryptionsThatRequireInput,
 } from '~/utils/encryption/handlePrepareEncription';
+import { isCombinerKemType } from '~/utils/encryption/kemCombiner';
+import { type KemSelfTestResult, CASCADE_MIN_KEMS, CASCADE_MIN_PROBLEMS, cascadeStrength, selfTestKems } from '~/utils/encryption/selfTest';
 import EncryptionFamiliesPanel from '~/components/encryption-families';
 import { keyExchangeTimeoutMs } from '~/constants/time';
 import {
+    encodeFileHeader,
+    type FileMeta,
     fingerprintBytesForIdentity,
     fingerprintForIdentity,
     type FingerprintFormat,
@@ -151,6 +155,15 @@ export default component$(() => {
     // a NoSerialize store so the Abort button (a separate $-handler) can
     // signal the running encrypt/send pipeline to bail out.
     const abortStore = useStore<{ ctrl: NoSerialize<AbortController> | null }>({ ctrl: null });
+    // Pending "send with fewer algorithms?" question raised after a self-test failure.
+    const cascadeConfirm = useStore<{
+        open: boolean;
+        failed: string;
+        kept: string;
+        keptCount: number;
+        totalCount: number;
+        resolve: NoSerialize<(ok: boolean) => void> | null;
+    }>({ open: false, failed: '', kept: '', keptCount: 0, totalCount: 0, resolve: null });
     const selectedDuration = useSignal<EncryptionDuration>(EncryptionDuration.Fast);
     const shareCode = useSignal<string>('');
     const codeIssuedAt = useSignal<number>(0);
@@ -384,7 +397,10 @@ export default component$(() => {
                 notifyError('File transfer needs a direct peer connection. Waiting on the receiver…');
                 return;
             }
-            plaintextBytes = new Uint8Array(await file.arrayBuffer());
+            // The name and type go inside the cascade as a header in front of
+            // the file bytes. Blob concatenation avoids an extra 100 MB copy.
+            const header = encodeFileHeader({ name: file.name, mime: file.type || 'application/octet-stream' });
+            plaintextBytes = new Uint8Array(await new Blob([header as BlobPart, file]).arrayBuffer());
             plaintextSize = file.size;
             isFileTransfer = true;
         } else {
@@ -482,6 +498,10 @@ export default component$(() => {
             // Combine the user-driven abort with the prepare timeout so either
             // can cancel the receiver-keygen wait.
             const prepareSignal = AbortSignal.any([abortSignal, AbortSignal.timeout(prepareTimeoutMs)]);
+            // The KEM self-test runs while the receiver generates its keys, so
+            // it normally adds no wait. It starts once the request is out.
+            const kemTypes = orderedEncryptionTypes.filter((t) => isCombinerKemType(t));
+            const selfTestRun: { results?: Promise<KemSelfTestResult[]> } = {};
             let encryptionInputs;
             let warnedAboutForgedKeys = false;
             try {
@@ -496,11 +516,48 @@ export default component$(() => {
                         warnedAboutForgedKeys = true;
                         notifyError('Ignored public keys that did not come from your share link (possible tampering)');
                     },
+                    () => {
+                        selfTestRun.results = selfTestKems(kemTypes);
+                    },
                 );
             } finally {
                 socketStore.socket.off(SocketEventTypes.KeygenProgress, onKeygenProgress);
             }
             throwIfAborted();
+            progress.phase = 'Self-testing algorithms';
+            progress.detail = '';
+            const failedSelfTests = (await (selfTestRun.results ?? selfTestKems(kemTypes))).filter(
+                (r): r is Extract<KemSelfTestResult, { ok: false }> => !r.ok,
+            );
+            throwIfAborted();
+            const failedTypes = new Set<EncryptionTypes>(failedSelfTests.map((r) => r.type));
+            const cascadeTypes = orderedEncryptionTypes.filter((t) => !failedTypes.has(t));
+            if (failedSelfTests.length > 0) {
+                for (const r of failedSelfTests) console.warn(`[self-test] ${getTextForEncriptionType(r.type)} failed: ${r.reason}`);
+                const kept = cascadeStrength(cascadeTypes);
+                const keptNames = kept.kems.map((t) => getTextForEncriptionType(t)).join(', ') || 'none';
+                if (!kept.meetsMinimum) {
+                    throw new Error(
+                        `Only ${kept.kems.length} encryption algorithm${kept.kems.length === 1 ? '' : 's'} passed the self-test in this browser (${keptNames}); ` +
+                            `at least ${CASCADE_MIN_KEMS} covering ${CASCADE_MIN_PROBLEMS} different problems are required. Nothing was sent.`,
+                    );
+                }
+                // A degraded cascade is only used with the sender's explicit consent.
+                progress.phase = 'Waiting for your confirmation';
+                progress.detail = '';
+                const confirmed = await new Promise<boolean>((resolve) => {
+                    cascadeConfirm.failed = failedSelfTests.map((r) => getTextForEncriptionType(r.type)).join(', ');
+                    cascadeConfirm.kept = keptNames;
+                    cascadeConfirm.keptCount = kept.kems.length;
+                    cascadeConfirm.totalCount = kemTypes.length;
+                    cascadeConfirm.resolve = noSerialize(resolve);
+                    cascadeConfirm.open = true;
+                    abortSignal.addEventListener('abort', () => resolve(false), { once: true });
+                });
+                cascadeConfirm.open = false;
+                cascadeConfirm.resolve = null;
+                if (!confirmed) throw new DOMException('Cancelled by user', 'AbortError');
+            }
             // Snap to the full receiver-keygen budget in case the slice math
             // undershot (events can be missed if the receiver lost the socket).
             cumulative = Math.max(cumulative, prepCost);
@@ -512,14 +569,14 @@ export default component$(() => {
             const wireContext = { roomId, keysDigest: encryptionInputs.keysDigest };
             console.log(
                 `[cascade] received ${publicKeyBundles.length} public key bundle(s); cascade order:`,
-                orderedEncryptionTypes.map((t) => getTextForEncriptionType(t)).join(' -> '),
+                cascadeTypes.map((t) => getTextForEncriptionType(t)).join(' -> '),
             );
             const encodedData = plaintextBytes;
             console.log(`[cascade] encoded plaintext: ${encodedData.byteLength} bytes`);
 
             const optsBuildStart = performance.now();
             const encryptionOptions = await Promise.all(
-                orderedEncryptionTypes.map(async (type) => {
+                cascadeTypes.map(async (type) => {
                     const input = publicKeyBundles.find((bundle) => bundle.type === type);
                     if (!input) throw new Error('Public key was not found while encrypting');
                     let recipientPublicKey: CryptoKey | Uint8Array | null = null;
@@ -594,8 +651,8 @@ export default component$(() => {
                 // File path — WebRTC only. The cascade ciphertext is already
                 // in `result.encryptedData`. We:
                 //   1. SHA-256 it for end-to-end integrity (signed inside meta).
-                //   2. Send a signed `file-meta` envelope with name/mime/size
-                //      and the cascade layer descriptors.
+                //   2. Send a signed `file-meta` envelope with the sizes and the
+                //      cascade layer descriptors. Name and type are encrypted.
                 //   3. Stream the ciphertext as binary chunks (4-byte index
                 //      header + chunk bytes) with backpressure.
                 //   4. Send a signed `file-end` envelope.
@@ -609,11 +666,7 @@ export default component$(() => {
                 plaintextBytes = new Uint8Array(0);
                 const ciphertextSha256 = await sha256Hex(ciphertext);
                 const totalChunks = Math.ceil(ciphertext.byteLength / FILE_CHUNK_BYTES);
-                const file = fileStore.file;
-                const meta = {
-                    name: file?.name ?? 'file.bin',
-                    mime: file?.type || 'application/octet-stream',
-                    plaintextBytes: file?.size ?? ciphertext.byteLength,
+                const meta: FileMeta = {
                     ciphertextBytes: ciphertext.byteLength,
                     totalChunks,
                     ciphertextSha256,
@@ -698,11 +751,13 @@ export default component$(() => {
             }
         } finally {
             abortStore.ctrl = null;
+            cascadeConfirm.open = false;
+            cascadeConfirm.resolve = null;
             isEncrypting.value = false;
             // Keep the bar visible briefly so the user can see "Sent" or
             // "Aborted", then reset.
             setTimeout(() => {
-                if (!isEncrypting.value && (progress.pct === 100 || progress.phase === 'Aborted')) {
+                if (!isEncrypting.value && (progress.pct === 100 || progress.phase === 'Aborted' || progress.phase === 'Failed')) {
                     progress.pct = 0;
                     progress.phase = '';
                     progress.detail = '';
@@ -1077,6 +1132,25 @@ export default component$(() => {
                             <div class="progress__fill" style={{ width: `${progress.pct}%` }} />
                         </div>
                         {progress.detail && <p class="progress__detail">{progress.detail}</p>}
+                    </div>
+                )}
+
+                {cascadeConfirm.open && (
+                    <div class="callout callout--warn stack" role="alert">
+                        <strong>{cascadeConfirm.failed} failed the self-test in this browser.</strong>
+                        <span>
+                            Sending now encrypts with {cascadeConfirm.keptCount} of the {cascadeConfirm.totalCount} algorithms in the tier you
+                            chose ({cascadeConfirm.kept}). That still meets the minimum, and the receiver will see which ones were left out.
+                            Reloading the page or using another browser may fix the failure.
+                        </span>
+                        <div class="row gap">
+                            <Button type="button" variant="secondary" onClick$={$(() => cascadeConfirm.resolve?.(true))}>
+                                Send with {cascadeConfirm.keptCount} algorithms
+                            </Button>
+                            <Button type="button" variant="ghost" onClick$={$(() => cascadeConfirm.resolve?.(false))}>
+                                Cancel
+                            </Button>
+                        </div>
                     </div>
                 )}
 

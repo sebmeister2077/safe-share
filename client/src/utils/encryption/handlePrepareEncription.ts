@@ -56,6 +56,7 @@ export const handlePrepareEncryption = $(async function (
     roomId: string,
     linkSecret: string,
     onRejectedResponse?: () => void,
+    onRequested?: () => void,
 ): Promise<AuthenticatedKeyBundles> {
     const typesToBeFetched = computeKemFetchList(encryptionDuration);
     const nonce = randomToken(16);
@@ -105,6 +106,7 @@ export const handlePrepareEncryption = $(async function (
         socket.on(SocketEventTypes.SendPublicRequestKey, onResponse);
 
         socket.emit(SocketEventTypes.RequestPublicRequestKey, { encryptionTypes: typesToBeFetched, roomId, nonce });
+        onRequested?.();
     });
     console.log(`[prepare] receiver responded with authenticated public keys in ${Math.round(performance.now() - startedAt)} ms`);
     return { bundles, keysDigest: await keyBundlesDigest(bundles), from };

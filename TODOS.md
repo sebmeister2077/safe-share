@@ -15,7 +15,11 @@
 
 -Short authentication string (SAS). Derive a short code from the authenticated receiver key bundle, show it on both screens and let the users compare it before Send — closes the "anyone holding the full link can act as the receiver" gap (see docs/security-model.md#known-gaps).
 
--Pre-send algorithm self-test: round-trip each selected algorithm before a real transfer and drop failing ones (planned, not implemented).
+-✅ Pre-send algorithm self-test: each KEM is round-tripped with throwaway keys before first use per tab. Failing ones are dropped only with the sender's confirmation and never below 3 KEMs over 2 hardness problems (receiver enforces it too). Every signature must verify and must fail on an altered message (sender and receiver).
+
+-✅ Encrypt file name and MIME type inside the cascade (they used to travel in the signed-but-unencrypted `file-meta`).
+
+-Pad file ciphertext to size buckets so the server can't see the exact file size.
 
 -✅ Remove the signature-scheme "layers" from the cascade (they signed with throwaway keys and added no security). They now form the sender's multi-algorithm signing identity; HPKE (P-256) is disabled as quantum-breakable.
 

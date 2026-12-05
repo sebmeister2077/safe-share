@@ -1,8 +1,11 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { FILE_CHUNK_BYTES, FILE_MAX_CIPHERTEXT_BYTES } from '~/constants/transportLimits';
 import { EncryptionTypes } from '~/enums/encryptionTypes';
+import type * as Signatures from '~/utils/encryption/signatures';
 import { generateSignerKey } from '~/utils/encryption/signatures';
 import {
+    decodeFilePlaintext,
+    encodeFileHeader,
     expectedChunkLength,
     fingerprintBytesForIdentity,
     packForWire,
@@ -10,6 +13,25 @@ import {
     unpackFromWire,
     validateFileMeta,
 } from './payload';
+
+// Simulates broken signature libraries on top of the real ones.
+const sabotage = vi.hoisted(() => ({ garbageSignatures: false, verifierAcceptsAnything: false }));
+
+vi.mock('~/utils/encryption/signatures', async (importOriginal) => {
+    const real = await importOriginal<typeof Signatures>();
+    return {
+        ...real,
+        signDetached: async (...args: Parameters<typeof real.signDetached>) =>
+            sabotage.garbageSignatures ? new Uint8Array(64) : real.signDetached(...args),
+        verifierRejectsAlteredMessage: async (...args: Parameters<typeof real.verifierRejectsAlteredMessage>) =>
+            sabotage.verifierAcceptsAnything ? false : real.verifierRejectsAlteredMessage(...args),
+    };
+});
+
+afterEach(() => {
+    sabotage.garbageSignatures = false;
+    sabotage.verifierAcceptsAnything = false;
+});
 
 const payload = { encryptedData: new Uint8Array([1, 2, 3]), layers: [{ type: 1 }] };
 const context = { roomId: 'room', keysDigest: 'digest' };
@@ -72,21 +94,29 @@ describe('signed wire format', () => {
         const forged = JSON.stringify({ signed: false, inner: JSON.stringify({ v: 1, ...context, payload: '{}' }) });
         expect(await unpackFromWire(forged, fingerprint, context)).toEqual({ ok: false, reason: 'downgrade' });
     });
+
+    it('refuses to send when a signing library produces signatures that do not verify', async () => {
+        sabotage.garbageSignatures = true;
+        await expect(packForWire(payload, identity, context)).rejects.toThrow(/self-test/);
+    });
+
+    it('rejects a transfer when the local verifier also accepts an altered message', async () => {
+        const wire = await packForWire(payload, identity, context);
+        sabotage.verifierAcceptsAnything = true;
+        expect(await unpackFromWire(wire, fingerprint, context)).toEqual({ ok: false, reason: 'verifier-self-test-failed' });
+    });
 });
 
 describe('validateFileMeta', () => {
     const valid = {
-        name: 'report.pdf',
-        mime: 'application/pdf',
-        plaintextBytes: 100_000,
         ciphertextBytes: 150_000,
         totalChunks: Math.ceil(150_000 / FILE_CHUNK_BYTES),
         ciphertextSha256: 'a'.repeat(64),
         layers: [],
     };
 
-    it('accepts consistent metadata', () => {
-        expect(validateFileMeta(valid)).toMatchObject({ name: 'report.pdf', totalChunks: valid.totalChunks });
+    it('accepts consistent metadata and keeps only the transport fields', () => {
+        expect(validateFileMeta({ ...valid, name: 'leaked.pdf', mime: 'application/pdf' })).toEqual(valid);
     });
 
     it('rejects sizes that would force huge allocations or mismatched chunk counts', () => {
@@ -95,10 +125,33 @@ describe('validateFileMeta', () => {
         expect(validateFileMeta({ ...valid, totalChunks: 1_000_000 })).toBeNull();
         expect(validateFileMeta({ ...valid, ciphertextBytes: -1 })).toBeNull();
     });
+});
+
+describe('encrypted file header', () => {
+    const withHeader = (header: Uint8Array, data: Uint8Array) => {
+        const out = new Uint8Array(header.length + data.length);
+        out.set(header);
+        out.set(data, header.length);
+        return out;
+    };
+
+    it('round-trips the name and type in front of the file bytes', () => {
+        const data = new Uint8Array([1, 2, 3, 4]);
+        const decoded = decodeFilePlaintext(withHeader(encodeFileHeader({ name: 'report.pdf', mime: 'application/pdf' }), data));
+        expect(decoded).toMatchObject({ name: 'report.pdf', mime: 'application/pdf' });
+        expect(decoded?.data).toEqual(data);
+    });
 
     it('strips path components and control characters from the file name', () => {
-        expect(validateFileMeta({ ...valid, name: '../../etc/pass\u0000wd' })?.name).toBe('_.._etc_pass_wd');
-        expect(validateFileMeta({ ...valid, name: '' })?.name).toBe('download.bin');
+        const decode = (name: string) => decodeFilePlaintext(encodeFileHeader({ name, mime: '' }))?.name;
+        expect(decode('../../etc/pass\u0000wd')).toBe('_.._etc_pass_wd');
+        expect(decode('')).toBe('download.bin');
+    });
+
+    it('rejects plaintext without a valid header, such as a raw file from an older sender', () => {
+        expect(decodeFilePlaintext(new TextEncoder().encode('%PDF-1.7 raw file bytes'))).toBeNull();
+        expect(decodeFilePlaintext(new Uint8Array([0, 0, 0, 50, 1, 2]))).toBeNull();
+        expect(decodeFilePlaintext(withHeader(new Uint8Array([0, 0, 0, 2]), new TextEncoder().encode('{}')))).toBeNull();
     });
 });
 

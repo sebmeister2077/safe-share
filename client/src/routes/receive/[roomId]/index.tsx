@@ -10,6 +10,8 @@ import { EncryptionTypes, getTextForEncriptionType } from '~/enums/encryptionTyp
 import { prepareKeygens } from '~/utils/encryption/prepareKeyGens';
 import { keyExchangeTimeoutMs } from '~/constants/time';
 import { type EncryptionTypesThatRequireInputs } from '~/utils/encryption/handlePrepareEncription';
+import { isCombinerKemType } from '~/utils/encryption/kemCombiner';
+import { CASCADE_MIN_KEMS, CASCADE_MIN_PROBLEMS, cascadeStrength } from '~/utils/encryption/selfTest';
 import {
     keyBundlesDigest,
     macKeyBundles,
@@ -18,6 +20,7 @@ import {
     rememberReceiveLink,
 } from '~/utils/encryption/receiverAuth';
 import {
+    decodeFilePlaintext,
     type FingerprintFormat,
     parseFingerprint,
     parseEnvelope,
@@ -66,6 +69,8 @@ export default component$(() => {
     const verificationStatus = useSignal<'verified' | ''>('');
     // Names of the signature algorithms that all verified the last transfer.
     const verifiedSigners = useSignal<string>('');
+    // Which encryption algorithms the last transfer used, out of those this tab handed out keys for.
+    const cascadeSummary = useStore({ used: '', usedCount: 0, requestedCount: 0, skipped: '' });
     const status = useSignal<ReceiveStatus>('connecting');
     // OOB verification mode driven by the URL. `'compact'` means the link
     // already carries the fingerprint; the other two mean the receiver has to
@@ -253,6 +258,33 @@ export default component$(() => {
             keysDigest.value = '';
         };
 
+        // The layer list is signed and bound into the KEM combiner, so only the
+        // sender can shrink it (by dropping KEMs that failed its self-test).
+        // Enforce the same minimum here and show the receiver what was used.
+        const checkCascade = (layers: unknown[], privateKeys: Record<number, unknown>): boolean => {
+            const used = cascadeStrength(layers.map((l) => (l && typeof l === 'object' ? (l as { type?: unknown }).type : undefined)));
+            if (!used.meetsMinimum) {
+                notifyError(
+                    `Rejected: encrypted with only ${used.kems.length} algorithm${used.kems.length === 1 ? '' : 's'}; ` +
+                        `at least ${CASCADE_MIN_KEMS} covering ${CASCADE_MIN_PROBLEMS} different problems are required`,
+                );
+                status.value = 'rejected';
+                transferTimer.startedAt = 0;
+                transferTimer.estimatedMs = 0;
+                transferTimer.tier = 0;
+                return false;
+            }
+            const requested = Object.keys(privateKeys)
+                .map(Number)
+                .filter((t) => isCombinerKemType(t));
+            const skipped = requested.filter((t) => !used.kems.includes(t));
+            cascadeSummary.used = used.kems.map(getTextForEncriptionType).join(', ');
+            cascadeSummary.usedCount = used.kems.length;
+            cascadeSummary.requestedCount = requested.length;
+            cascadeSummary.skipped = skipped.map(getTextForEncriptionType).join(', ');
+            return true;
+        };
+
         const handleIncoming = async (serialized: string) => {
             // OOB-code mode: if the receiver hasn't typed in the verification
             // code yet, stash the payload and surface a prompt instead of
@@ -297,6 +329,9 @@ export default component$(() => {
                     case 'signature-invalid':
                         notifyError('Rejected: signature is invalid (data was tampered with)');
                         break;
+                    case 'verifier-self-test-failed':
+                        notifyError('Rejected: a signature check in this browser failed its self-test, so the transfer cannot be trusted');
+                        break;
                     case 'wrong-room':
                         notifyError('Rejected: this transfer was made for a different room');
                         break;
@@ -311,6 +346,7 @@ export default component$(() => {
             // Decryption succeeded — drop any stashed copy.
             pendingPayload.value = '';
             const payload = unpacked.payload;
+            if (!checkCascade(payload.layers, privateKeys)) return;
             const decryptOptions = buildDecryptOptions(payload.layers, privateKeys);
             const decrypted = decryptOptions && (await dencryptMultipleData(new Uint8Array(payload.encryptedData), decryptOptions));
             if (!decrypted) {
@@ -374,8 +410,9 @@ export default component$(() => {
             }
             const decryptOptions = buildDecryptOptions(meta.layers, privateKeys);
             const decrypted = decryptOptions && (await dencryptMultipleData(ciphertext, decryptOptions));
-            if (!decrypted) {
-                notifyError('Failed to decrypt the received file');
+            const file = decrypted && decodeFilePlaintext(decrypted);
+            if (!file) {
+                notifyError(decrypted ? 'Received file is in an unknown format (is the sender on an older version?)' : 'Failed to decrypt the received file');
                 status.value = senderPresent.value ? 'waiting-for-send' : 'sender-missing';
                 fileTransferStore.meta = null;
                 fileTransferStore.received = 0;
@@ -383,15 +420,15 @@ export default component$(() => {
             }
             // Never use the sender-supplied MIME type: a blob URL inherits this
             // origin, so an HTML/SVG file opened from it could run script here.
-            const blob = new Blob([decrypted as BlobPart], { type: 'application/octet-stream' });
+            const blob = new Blob([file.data as BlobPart], { type: 'application/octet-stream' });
             dropReceiverKeys();
             // Revoke any previous URL before overwriting so the browser can
             // free the buffer behind it.
             if (receivedFileStore.url) URL.revokeObjectURL(receivedFileStore.url);
             receivedFileStore.url = URL.createObjectURL(blob);
-            receivedFileStore.name = meta.name;
-            receivedFileStore.mime = meta.mime;
-            receivedFileStore.plaintextBytes = meta.plaintextBytes;
+            receivedFileStore.name = file.name;
+            receivedFileStore.mime = file.mime;
+            receivedFileStore.plaintextBytes = file.data.byteLength;
             verificationStatus.value = 'verified';
             status.value = 'received';
             transferTimer.startedAt = 0;
@@ -399,7 +436,7 @@ export default component$(() => {
             transferTimer.tier = 0;
             fileTransferStore.meta = null;
             fileTransferStore.received = 0;
-            notifySuccess(`Received a verified file (${formatBytes(meta.plaintextBytes)})`);
+            notifySuccess(`Received a verified file (${formatBytes(file.data.byteLength)})`);
         };
 
         const handleEnvelope = async (raw: string) => {
@@ -435,6 +472,9 @@ export default component$(() => {
                     status.value = 'rejected';
                     return;
                 }
+                // Checked before any chunk memory is allocated.
+                const keysForFile = receiverKeysStore.keys;
+                if (keysForFile && !checkCascade(meta.layers, keysForFile)) return;
                 verifiedSigners.value = unpacked.signers.map(getTextForEncriptionType).join(', ');
                 fileTransferStore.meta = noSerialize(meta);
                 fileTransferStore.chunks = noSerialize(new Array<Uint8Array>(meta.totalChunks));
@@ -573,6 +613,8 @@ export default component$(() => {
     const handleClear$ = $(() => {
         receivedText.value = '';
         verificationStatus.value = '';
+        cascadeSummary.usedCount = 0;
+        cascadeSummary.skipped = '';
         if (receivedFileStore.url) {
             URL.revokeObjectURL(receivedFileStore.url);
             receivedFileStore.url = '';
@@ -735,6 +777,14 @@ export default component$(() => {
                 </p>
             )}
 
+            {verificationStatus.value === 'verified' && cascadeSummary.usedCount > 0 && (
+                <p class={cascadeSummary.skipped ? 'callout callout--warn' : 'muted small'}>
+                    Encrypted with {cascadeSummary.usedCount} of {cascadeSummary.requestedCount} requested algorithms ({cascadeSummary.used}).
+                    {cascadeSummary.skipped &&
+                        ` The sender left out ${cascadeSummary.skipped} after ${cascadeSummary.skipped.includes(',') ? 'they' : 'it'} failed the self-test in the sender's browser.`}
+                </p>
+            )}
+
             {transferTimer.startedAt > 0 &&
                 !receivedText.value &&
                 (() => {
@@ -775,7 +825,7 @@ export default component$(() => {
                         />
                     </div>
                     <span class="muted small">
-                        <strong>{fileTransferStore.meta.name}</strong> <span class="muted">{fileTransferStore.meta.mime}</span> ·{' '}
+                        Name and type are encrypted and shown after decryption ·{' '}
                         {formatBytes(
                             Math.min(
                                 fileTransferStore.meta.ciphertextBytes,

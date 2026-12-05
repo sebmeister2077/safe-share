@@ -72,3 +72,29 @@ export async function verifyDetached(
         return false;
     }
 }
+
+// Self-test on a real signature: it must verify, and must stop verifying once
+// one bit of the message changes. The second check catches a broken verifier
+// that accepts anything, which would otherwise fail open.
+export async function verifierRejectsAlteredMessage(
+    type: SignatureAlgorithm,
+    signature: Uint8Array,
+    message: Uint8Array,
+    publicKey: Uint8Array,
+): Promise<boolean> {
+    const altered = message.length > 0 ? new Uint8Array(message) : Uint8Array.of(0);
+    altered[altered.length - 1] ^= 0x01;
+    return !(await verifyDetached(type, signature, altered, publicKey));
+}
+
+export async function signatureBehaves(
+    type: SignatureAlgorithm,
+    signature: Uint8Array,
+    message: Uint8Array,
+    publicKey: Uint8Array,
+): Promise<boolean> {
+    return (
+        (await verifyDetached(type, signature, message, publicKey)) &&
+        (await verifierRejectsAlteredMessage(type, signature, message, publicKey))
+    );
+}

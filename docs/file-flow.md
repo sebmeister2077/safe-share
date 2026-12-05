@@ -54,17 +54,17 @@ sequenceDiagram
    - `shareMode.value === 'file' && fileStore.file !== null`
    - `file.size <= FILE_MAX_BYTES`
    - `socketStore.channel?.readyState === 'open'` — file mode requires P2P, no relay fallback.
-2. **Read**: `plaintextBytes = new Uint8Array(await file.arrayBuffer())`.
-3. **Cascade**: same `encryptMultipleTimes` call as the text path. Returns `{ encryptedData, otherReturned }` where `otherReturned` is the per-layer descriptor list.
+2. **Read**: `plaintextBytes = new Uint8Array(await new Blob([encodeFileHeader({ name, mime }), file]).arrayBuffer())`. The header (`u32 length ‖ JSON { v: 1, name, mime }`) puts the file's name and type **inside** the cascade. Blob concatenation builds the buffer in one allocation.
+3. **Cascade**: same `encryptMultipleTimes` call as the text path, after the KEM self-test (see [encryption-cascade.md](encryption-cascade.md#pre-send-self-test)). Returns `{ encryptedData, otherReturned }` where `otherReturned` is the per-layer descriptor list.
 4. **Free plaintext**: immediately overwrite `plaintextBytes = new Uint8Array(0)` so the 100 MB plaintext can be GC'd while we still hold the ciphertext. Halves peak RAM.
 5. **Hash**: `ciphertextSha256 = await sha256Hex(ciphertext)` — hex-encoded, embedded in the signed `file-meta` for end-to-end integrity.
-6. **Meta envelope**:
+6. **Meta envelope** (transport fields only; name and type are encrypted):
    ```ts
    const meta: FileMeta = {
-     name, mime, plaintextBytes, ciphertextBytes, totalChunks,
+     ciphertextBytes, totalChunks,
      ciphertextSha256, layers: result.otherReturned,
    };
-   const wire = await packForWire(packMetadataAsPayload(meta), signer);
+   const wire = await packForWire(packMetadataAsPayload(meta), signer, wireContext);
    channel.send(packFileMetaEnvelope(wire));   // { kind:'file-meta', wire }
    ```
 7. **Chunk loop**:
@@ -98,7 +98,7 @@ createReceiverPeer(socket, roomId, {
 - `kind: 'text'` → existing `handleIncoming` path.
 - `kind: 'file-meta'`:
   - `unpackFromWire(wire, expectedFingerprintBytes)` verifies signature + fingerprint, exactly like text.
-  - `validateFileMeta` (in [`payload.ts`](../client/src/utils/transport/payload.ts)) rejects metadata whose `ciphertextBytes` exceeds `FILE_MAX_CIPHERTEXT_BYTES` (2 × `FILE_MAX_BYTES`), whose `totalChunks` doesn't equal `ceil(ciphertextBytes / FILE_CHUNK_BYTES)`, or whose digest/sizes are malformed, and sanitizes `name` (no path separators or control characters).
+  - `validateFileMeta` (in [`payload.ts`](../client/src/utils/transport/payload.ts)) rejects metadata whose `ciphertextBytes` exceeds `FILE_MAX_CIPHERTEXT_BYTES` (2 × `FILE_MAX_BYTES`), whose `totalChunks` doesn't equal `ceil(ciphertextBytes / FILE_CHUNK_BYTES)`, or whose digest/sizes are malformed. It keeps only those transport fields.
   - Allocate `chunks: Uint8Array[](totalChunks)` and store `meta`.
   - Flip `status.value = 'receiving-file'`.
 - `kind: 'file-end'`:
@@ -120,8 +120,9 @@ createReceiverPeer(socket, roomId, {
 3. **Drop chunk references** — the array can be 100 MB; GC needs the references to be cleared.
 4. `digest = sha256Hex(ciphertext)`. If `digest !== meta.ciphertextSha256` → status `'rejected'`, no Blob is created.
 5. `dencryptMultipleData(ciphertext, decryptOptions)` reverses the cascade using the receiver-side private keys (same path as text).
-6. `Blob([decrypted], { type: 'application/octet-stream' })` → `URL.createObjectURL(blob)` → render a `<a download={meta.name}>Save</a>` anchor styled as a primary button. The sender's `mime` is only displayed, never used for the Blob: a blob URL inherits the app's origin, so an HTML/SVG file opened from it could otherwise run script in the page.
-7. The receiver's private keys are discarded after decryption; every Send requests a fresh set.
+6. `decodeFilePlaintext(decrypted)` splits off the encrypted header, sanitizes `name` (no path separators or control characters) and returns the file bytes as a view (no copy). A plaintext without a valid header (for example from an older sender) is refused.
+7. `Blob([data], { type: 'application/octet-stream' })` → `URL.createObjectURL(blob)` → render a `<a download={name}>Save</a>` anchor styled as a primary button. The sender's `mime` is only displayed, never used for the Blob: a blob URL inherits the app's origin, so an HTML/SVG file opened from it could otherwise run script in the page.
+8. The receiver's private keys are discarded after decryption; every Send requests a fresh set.
 
 ## Memory profile
 
@@ -141,13 +142,15 @@ A 100 MB file therefore peaks around 200 MB on the sender (with the plaintext dr
 
 | Attacker capability | What protects | What does not |
 | --- | --- | --- |
-| Passive eavesdropper on the wire | TLS + DTLS hide the bytes; the cascade is end-to-end PQ. | Filename and mime are inside the signed `file-meta` but **not** encrypted by the cascade — see "Filename leakage" below. |
+| Passive eavesdropper on the wire | TLS + DTLS hide the bytes; the cascade is end-to-end PQ and also covers the file's name and type. | The ciphertext size, chunk count and timing are visible to anyone who can see the data channel — see "File metadata" below. |
 | Active MITM swapping data-channel frames | Multi-algorithm signatures on `file-meta` + `file-end` (signer set pinned to URL/OOB fingerprint) catch any swap. SHA-256 of ciphertext catches per-chunk tampering. | If the user shares the URL through the same channel an attacker controls, both URL and fingerprint can be swapped — that is what the OOB numeric/alpha mode is for. |
 | Server operator | Sees only DTLS encapsulation on the data channel; cannot read or tamper. Relay path is text-only and capped at 3 MB. | If the server cooperates with an active MITM, signaling can swap WebRTC offer/answer; the OOB fingerprint mode is the only defense (compact mode trusts the URL channel). |
 | Replay | `signedMessage` includes the full inner payload; sending a stale envelope to the same receiver decrypts back to whatever the sender originally sent. There is no per-message nonce keyed to a session. | Replay of the same payload is not currently detected. Out of scope for v1. |
 
-### Filename leakage
+### File metadata
 
-`meta.name` and `meta.mime` are signed but not cascade-encrypted — an attacker who breaks the cascade (currently considered impossible for any single layer, let alone all) would see the filename only after the cascade. An attacker on the data channel sees only DTLS-encrypted bytes.
+The file's name and MIME type are encrypted: they travel in a header at the front of the cascade plaintext, so they are as protected as the file itself. The receiver only learns them after decrypting; while chunks arrive it shows the ciphertext size only.
 
-If filename privacy matters, encrypt the metadata inside the cascade as well. Documented as a v2 consideration.
+The signed `file-meta` envelope carries only what the receiver needs before decrypting: `ciphertextBytes`, `totalChunks`, `ciphertextSha256` and the layer descriptors. It is protected by DTLS alone, which a server that tampers with the WebRTC signalling can strip, and DTLS key exchange is classical. So treat the file **size** (within the fixed per-layer overhead), and the transfer's timing, as visible to the server and to anyone who later breaks DTLS. Padding to size buckets would hide the size; it isn't implemented.
+
+The header format is `u32 big-endian length ‖ UTF-8 JSON { v: 1, name, mime }`, capped at 4 KB. Changing it breaks transfers between clients on different builds (the receiver refuses unknown formats).

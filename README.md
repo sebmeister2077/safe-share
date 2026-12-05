@@ -31,7 +31,7 @@ The goal is resistance against *"harvest now, decrypt later"* attacks: an advers
 | --- | --- |
 | **Harvest-now-decrypt-later** | Encrypt with post-quantum algorithms so recorded traffic stays secret against future quantum attacks. |
 | **A single PQC algorithm/implementation is broken** | Cascade *multiple, independent* algorithms (and avoid relying on a single library maintainer). Breaking the data requires breaking **every** layer. |
-| **A PQC library misbehaves** | Not mitigated yet: a misbehaving library surfaces as a decrypt failure. A pre-send self-test that drops failing algorithms is on the [roadmap](#roadmap). |
+| **A PQC library misbehaves** | Pre-send self-test: each KEM is round-tripped with throwaway keys before its first use. A failing one is left out only if the sender confirms and at least 3 algorithms over 2 different hardness problems remain (the receiver checks this too and shows what was used). Every signature must verify and must reject an altered message, on both ends. |
 | **The server is compromised or malicious** | The server only brokers the connection (signaling + optional relay) and never holds private keys or plaintext. It also cannot substitute keys or forge transfers: the receiver's public keys are MAC-authenticated with a secret in the link's `#fragment`, and every transfer is signed by each of the sender's signature schemes (Dilithium, Falcon, MAYO, optionally SPHINCS+) and pinned to the sender's fingerprint. See [docs/security-model.md](docs/security-model.md). |
 | **Eavesdropper on the wire** | Payload is encrypted client-side before it leaves the browser (end-to-end). |
 
@@ -222,7 +222,7 @@ CLIENT_IP_HEADER=                            # header carrying the real client I
 
 **Known limitations**
 - Anyone holding the full link can act as the receiver while the code is valid (short authentication string planned).
-- No pre-send algorithm self-test.
+- File size and timing are visible to the server (file name and type are encrypted).
 - WebRTC reveals peers' IP addresses; no TURN server (hard NATs fall back to the relay, text only).
 - No persistence (rooms are in-memory); both people must be online at once.
 
@@ -232,7 +232,7 @@ CLIENT_IP_HEADER=                            # header carrying the real client I
 
 **Phase 1 — MVP (relay transport)** — ✅ done.
 
-**Phase 2 — Correct & consolidate crypto** — partly done: HKDF KEM combiner ✅, single outer signature ✅, slow schemes behind "Ultra High" ✅. Open: remove/replace the signature "layers" in the cascade, consolidate toward ML-KEM / ML-DSA, pre-send self-test, move heavy crypto into a Web Worker.
+**Phase 2 — Correct & consolidate crypto** — partly done: HKDF KEM combiner ✅, single outer signature ✅, slow schemes behind "Ultra High" ✅, pre-send self-test ✅. Open: remove/replace the signature "layers" in the cascade, consolidate toward ML-KEM / ML-DSA, move heavy crypto into a Web Worker.
 
 **Phase 3 — WebRTC hybrid transport** — ✅ done (per-receiver data channels, relay fallback, file chunking + reassembly).
 

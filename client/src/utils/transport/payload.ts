@@ -2,10 +2,16 @@
 // The same string can be sent over a WebRTC data channel or relayed through the
 // WebSocket server, so the receiver only needs a single parsing path.
 
-import { FILE_CHUNK_BYTES, FILE_MAX_BYTES, FILE_MAX_CIPHERTEXT_BYTES } from '~/constants/transportLimits';
-import { EncryptionTypes, isSignatureAlgorithm, type SignatureAlgorithm } from '~/enums/encryptionTypes';
+import { FILE_CHUNK_BYTES, FILE_MAX_CIPHERTEXT_BYTES } from '~/constants/transportLimits';
+import { EncryptionTypes, getTextForEncriptionType, isSignatureAlgorithm, type SignatureAlgorithm } from '~/enums/encryptionTypes';
 import { type EncryptionDuration } from '~/enums/encryptionDuration';
-import { type SignerKey, signDetached, verifyDetached } from '~/utils/encryption/signatures';
+import {
+    type SignerKey,
+    signatureBehaves,
+    signDetached,
+    verifierRejectsAlteredMessage,
+    verifyDetached,
+} from '~/utils/encryption/signatures';
 
 export type WirePayload = {
     encryptedData: Uint8Array;
@@ -322,7 +328,12 @@ export async function packForWire(
     const signatures: Uint8Array[] = [];
     for (let i = 0; i < identity.length; i++) {
         onSign?.(identity[i].type, i, identity.length);
-        signatures.push(await signDetached(identity[i], message));
+        const signature = await signDetached(identity[i], message);
+        // Fail before anything is sent rather than have the receiver reject it.
+        if (!(await signatureBehaves(identity[i].type, signature, message, identity[i].publicKey))) {
+            throw new Error(`${getTextForEncriptionType(identity[i].type)} failed its signing self-test; nothing was sent`);
+        }
+        signatures.push(signature);
     }
     const envelope: SignedWireEnvelope = {
         signed: true,
@@ -341,7 +352,14 @@ export type UnpackedWire =
     | { ok: true; payload: WirePayload; signers: SignatureAlgorithm[] }
     | {
           ok: false;
-          reason: 'downgrade' | 'fingerprint-mismatch' | 'signature-invalid' | 'malformed' | 'wrong-room' | 'wrong-recipient';
+          reason:
+              | 'downgrade'
+              | 'fingerprint-mismatch'
+              | 'signature-invalid'
+              | 'verifier-self-test-failed'
+              | 'malformed'
+              | 'wrong-room'
+              | 'wrong-recipient';
       };
 
 function unwrapInner(inner: string, expected: WireContext): { ok: true; payload: WirePayload } | Extract<UnpackedWire, { ok: false }> {
@@ -425,8 +443,13 @@ export async function unpackFromWire(
     }
 
     for (let i = 0; i < signers.length; i++) {
-        if (!(await verifyDetached(signers[i].type, signatures[i] as Uint8Array, message, signers[i].publicKey))) {
+        const signature = signatures[i] as Uint8Array;
+        if (!(await verifyDetached(signers[i].type, signature, message, signers[i].publicKey))) {
             return { ok: false, reason: 'signature-invalid' };
+        }
+        // A verifier that also accepts an altered message would accept forgeries.
+        if (!(await verifierRejectsAlteredMessage(signers[i].type, signature, message, signers[i].publicKey))) {
+            return { ok: false, reason: 'verifier-self-test-failed' };
         }
     }
 
@@ -442,10 +465,11 @@ export async function unpackFromWire(
 // the receiver can dispatch.
 // =====================================================================
 
+// Transport metadata for a file, sent in the signed `file-meta` envelope. It
+// is signed but not encrypted, so it holds only what the receiver needs before
+// decrypting. The file's name and type travel inside the cascade instead
+// (see `encodeFileHeader`).
 export type FileMeta = {
-    name: string;
-    mime: string;
-    plaintextBytes: number;
     ciphertextBytes: number;
     totalChunks: number;
     // Hex SHA-256 of the cascade ciphertext. The receiver concatenates the
@@ -457,7 +481,12 @@ export type FileMeta = {
     layers: Array<Record<string, unknown>>;
 };
 
+export type FileHeader = { name: string; mime: string };
+
 const MAX_FILE_NAME_LENGTH = 200;
+const MAX_MIME_LENGTH = 100;
+const FILE_HEADER_VERSION = 1;
+const FILE_HEADER_MAX_BYTES = 4096;
 
 // Strips path separators and control characters so the sender cannot steer
 // where or under what odd name the browser saves the file.
@@ -471,29 +500,56 @@ function sanitizeFileName(name: unknown): string {
     return cleaned || 'download.bin';
 }
 
+// Plaintext prefix that carries the file's name and type through the cascade:
+// u32 big-endian length ‖ UTF-8 JSON `{ v, name, mime }`. The file bytes follow.
+export function encodeFileHeader(header: FileHeader): Uint8Array {
+    const json = new TextEncoder().encode(
+        JSON.stringify({
+            v: FILE_HEADER_VERSION,
+            name: header.name.slice(0, MAX_FILE_NAME_LENGTH),
+            mime: header.mime.slice(0, MAX_MIME_LENGTH),
+        }),
+    );
+    const out = new Uint8Array(4 + json.length);
+    new DataView(out.buffer).setUint32(0, json.length, false);
+    out.set(json, 4);
+    return out;
+}
+
+// Reverses `encodeFileHeader` on the decrypted plaintext. `data` is a view
+// into `plaintext`, not a copy.
+export function decodeFilePlaintext(plaintext: Uint8Array): (FileHeader & { data: Uint8Array }) | null {
+    if (plaintext.length < 4) return null;
+    const length = new DataView(plaintext.buffer, plaintext.byteOffset, plaintext.byteLength).getUint32(0, false);
+    if (length > FILE_HEADER_MAX_BYTES || 4 + length > plaintext.length) return null;
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plaintext.subarray(4, 4 + length)));
+    } catch {
+        return null;
+    }
+    if (!parsed || typeof parsed !== 'object') return null;
+    const { v, name, mime } = parsed as { v?: unknown; name?: unknown; mime?: unknown };
+    if (v !== FILE_HEADER_VERSION) return null;
+    return {
+        name: sanitizeFileName(name),
+        mime: typeof mime === 'string' ? mime.slice(0, MAX_MIME_LENGTH) : 'application/octet-stream',
+        data: plaintext.subarray(4 + length),
+    };
+}
+
 // Validates sender-supplied metadata before any memory is allocated for the
 // transfer. The ciphertext size, chunk count and chunk size must agree so a
 // malicious sender cannot force huge allocations or overflow reassembly.
 export function validateFileMeta(raw: unknown): FileMeta | null {
     if (!raw || typeof raw !== 'object') return null;
-    const meta = raw as Partial<FileMeta>;
-    const { ciphertextBytes, totalChunks, plaintextBytes, ciphertextSha256, layers } = meta;
+    const { ciphertextBytes, totalChunks, ciphertextSha256, layers } = raw as Partial<FileMeta>;
     if (typeof ciphertextBytes !== 'number' || !Number.isSafeInteger(ciphertextBytes)) return null;
     if (ciphertextBytes <= 0 || ciphertextBytes > FILE_MAX_CIPHERTEXT_BYTES) return null;
     if (totalChunks !== Math.ceil(ciphertextBytes / FILE_CHUNK_BYTES)) return null;
-    if (typeof plaintextBytes !== 'number' || !Number.isSafeInteger(plaintextBytes)) return null;
-    if (plaintextBytes < 0 || plaintextBytes > FILE_MAX_BYTES) return null;
     if (typeof ciphertextSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(ciphertextSha256)) return null;
     if (!Array.isArray(layers)) return null;
-    return {
-        name: sanitizeFileName(meta.name),
-        mime: typeof meta.mime === 'string' ? meta.mime.slice(0, 100) : 'application/octet-stream',
-        plaintextBytes,
-        ciphertextBytes,
-        totalChunks,
-        ciphertextSha256,
-        layers,
-    };
+    return { ciphertextBytes, totalChunks, ciphertextSha256, layers };
 }
 
 // Every chunk is exactly FILE_CHUNK_BYTES except the last, which carries the remainder.

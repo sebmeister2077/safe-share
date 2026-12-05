@@ -26,7 +26,7 @@ client/                      Qwik + Qwik City (SSR) + Vite + Tailwind
   src/utils/encryption/      encryptData / decryptData (KEM cascade), kemCombiner (HKDF), prepareKeyGens,
                              signatures (detached sign/verify for every signature scheme),
                              handlePrepareEncription (sender key request), receiverAuth (link secret + MAC),
-                             cryptoLazy (lazy imports of every PQC lib)
+                             cryptoLazy (lazy imports of every PQC lib), selfTest (pre-send KEM self-test)
   src/utils/transport/       payload.ts (wire format, multi-signature envelope, identity fingerprint, file-meta validation),
                              webrtc.ts (per-receiver peers), socketUrl.ts
   src/utils/securityHeaders.ts            CSP / header builder used by the plugin
@@ -75,7 +75,7 @@ These were established by a security audit; each has a test or was verified end-
 2. **Join requires a valid code.** Unadmitted sockets never enter the socket.io room channel; early receivers are parked in `pendingJoins`. (`gateway.spec.ts`)
 3. **Receiver keys must be MAC-authenticated** with the link's `#k` secret before the sender encrypts to them; the secret must stay in the URL fragment / `sessionStorage` and never be sent to the server. (`receiverAuth.test.ts`)
 4. **Every transfer is signed; there is no unsigned mode.** Every key in the sender's identity signs, the fingerprint covers the whole signer set, and the receiver requires all signatures (and Dilithium among them). Receivers reject unsigned payloads (`downgrade`), stripped/swapped signers (`fingerprint-mismatch`), any bad signature (`signature-invalid`), payloads for another room (`wrong-room`) or another receiver's keys (`wrong-recipient`), and links without `fp`/`fp-mode`. (`payload.test.ts`)
-5. **Received files are saved as `application/octet-stream`**, never with the sender's MIME type (blob URLs inherit the app origin → XSS). File metadata goes through `validateFileMeta` before any allocation; chunks must match `expectedChunkLength`.
+5. **Received files are saved as `application/octet-stream`**, never with the sender's MIME type (blob URLs inherit the app origin → XSS). File metadata goes through `validateFileMeta` before any allocation; chunks must match `expectedChunkLength`. The file's name and type travel **inside** the cascade (`encodeFileHeader` / `decodeFilePlaintext`), never in the signed-but-unencrypted `file-meta`.
 6. **CSP: scripts run only with the per-request nonce** (`'strict-dynamic'`). Never add `'unsafe-eval'`, inline event-handler attributes, or un-nonced `<script>`; inline scripts must use `useServerData('nonce')`. New network origins go in `utils/securityHeaders.ts` (`connect-src`). (`securityHeaders.test.ts`)
 7. **Origins and client IPs:** backend accepts browser origins only from `CLIENT_URL` (HTTP CORS *and* WebSocket `allowRequest`); per-IP limits use `CLIENT_IP_HEADER` (`Fly-Client-IP` in prod) or the right-most `X-Forwarded-For` hop — never the left-most. (`abuse-control.service.spec.ts`)
 8. **Never log secrets or raw room ids** (room ids are join credentials; use `logId()` in the gateway). Never log plaintext, keys, codes or the link secret.
@@ -94,7 +94,7 @@ These were established by a security audit; each has a test or was verified end-
 
 ## Deployment
 
-- **Backend:** Fly.io app `sahe-file-share` (`https://sahe-file-share.fly.dev`), deployed by `.github/workflows/main_sfs-dev-api.yml` on pushes to `main` touching `backend/**`. Env in `backend/fly.toml`: `NODE_ENV=production`, `CLIENT_URL=https://safeshare.live`, `CLIENT_IP_HEADER=Fly-Client-IP`. In production an unset `CLIENT_URL` rejects all browser origins.
+- **Backend:** Fly.io app `sahe-file-share` (`https://sahe-file-share.fly.dev`), deployed by `.github/workflows/main_sfs-dev-api.yml` on pushes to `main` touching `backend/**`. Env in `backend/fly.toml`: `NODE_ENV=production`, `CLIENT_URL=https://safeshare.live`, `CLIENT_IP_HEADER=Fly-Client-IP`. In production an unset `CLIENT_URL` rejects all browser origins. **Fly secrets override `fly.toml` `[env]`:** a stale `CLIENT_URL` secret once made production reject `https://safeshare.live` (socket.io answers `{"code":4,"message":"Forbidden"}`, which the browser reports as a missing `Access-Control-Allow-Origin`). The backend logs `Allowed browser origins: …` at startup; check `fly logs` / `fly secrets list` first.
 - **Client:** production domain `https://safeshare.live`, server-rendered. **The hosting platform is unconfirmed:** the owner reports Vercel SSR, but `client/package.json` builds with the Cloudflare Pages adapter (`npm run deploy` → `wrangler pages deploy`), the Vercel Edge adapter was removed in commit `3d99b0d`, and the live site answers with `Server: cloudflare` and no `x-vercel-id`. Consequences: don't rely on `vercel.json` / `public/_headers` for SSR responses — security headers for HTML come from `routes/plugin@security-headers.ts`. Ask the owner before changing build/deploy config.
 - **CI:** `.github/workflows/ci.yml` runs audit, type-check, lint, tests and build for both packages on PRs and `main`. Actions are pinned to commit SHAs; Dependabot (`.github/dependabot.yml`) bumps npm deps and action SHAs weekly.
 
@@ -112,7 +112,9 @@ These were established by a security audit; each has a test or was verified end-
 
 ## Known gaps / backlog
 
-Tracked in `TODOS.md`; the security-relevant ones are in [docs/security-model.md#known-gaps](docs/security-model.md#known-gaps). Highlights: anyone holding the full link can still act as the receiver (a short authentication string between the two screens is the planned fix); the pre-send algorithm **self-test is planned, not implemented**; `style-src` still allows `'unsafe-inline'`; WebRTC reveals peers' IPs (no relay-only mode).
+Tracked in `TODOS.md`; the security-relevant ones are in [docs/security-model.md#known-gaps](docs/security-model.md#known-gaps). Highlights: anyone holding the full link can still act as the receiver (a short authentication string between the two screens is the planned fix); file size and timing are visible (no padding); `style-src` still allows `'unsafe-inline'`; WebRTC reveals peers' IPs (no relay-only mode).
+
+Algorithm self-test: the sender round-trips each KEM before first use per tab. Failing ones are dropped only with the sender's confirmation and never below 3 KEMs over 2 hardness problems (`cascadeStrength` in `utils/encryption/selfTest.ts`, also enforced by the receiver; every tier must meet it on its own). Every signature must verify and must fail on a one-bit-altered message, on both sides (`signatureBehaves` / `verifierRejectsAlteredMessage`). Signers can't be dropped (the fingerprint pins the set), so a failing signer blocks the send.
 
 Algorithm policy: signature schemes never go in the encryption cascade (they can't encrypt) — they belong in `authenticationDurationMappings`. Quantum-breakable algorithms (HPKE/P-256) stay in no tier and are marked `disabledReason` in `encryptionFamilies.ts`.
 

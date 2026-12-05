@@ -104,7 +104,46 @@ Measured on an i7-9750H with Node 22 (browser is ~1.5–2× slower when cold); `
 
 McEliece keygen dominates the high tiers' "preparing keys" phase, which is why the sender forwards `KeygenProgress` events to its own progress bar — otherwise the bar would freeze for 10+ seconds. Signing costs (SPHINCS+ ≈ 5–7 s per signature in Node) are listed in [signing-and-fingerprint.md](signing-and-fingerprint.md).
 
+## Pre-send self-test
+
+Before the first real use of each KEM in a tab, [`selfTest.ts`](../client/src/utils/encryption/selfTest.ts) round-trips it with throwaway keys (`selfTestKem`). It fails a KEM if:
+
+- decapsulation doesn't recover the encapsulated shared secret;
+- the secret is shorter than 16 bytes or all zeros;
+- two encapsulations to the same key give the same secret or ciphertext (broken randomness);
+- decapsulating a ciphertext with one bit flipped yields the real secret (no implicit rejection).
+
+The checks are behavioural, not known-answer tests: none of the libraries expose seeded key generation.
+
+The share page starts `selfTestKems` right after it sends `RequestPublicRequestKey`, so it runs while the receiver generates its keys and normally adds no wait. Once the keys arrive the sender awaits the results. Passing results are cached for the tab. A failure is retried on the next Send, but a failed code download usually needs a page reload, because the browser caches failed module imports.
+
+### Minimum cascade
+
+Failing KEMs are dropped from the cascade, but never below a minimum: **at least 3 KEMs covering at least 2 different hardness problems** (`CASCADE_MIN_KEMS`, `CASCADE_MIN_PROBLEMS` and `cascadeStrength` in `selfTest.ts`). Problems are counted per KEM, not per family, because the Fast tier is all lattice:
+
+| Problem | KEMs |
+| --- | --- |
+| module-LWE | Kyber, ML-KEM |
+| NTRU | NTRU-HPS |
+| NTRU Prime | NTRU Prime (`ntru`) |
+| plain LWE | FrodoKEM |
+| quasi-cyclic codes | HQC |
+| Goppa codes | Classic McEliece |
+
+Every tier meets the minimum on its own (`selfTest.test.ts` checks this).
+
+- **Below the minimum:** the sender refuses to send and names what passed.
+- **Above the minimum, with failures:** the send pauses at "Waiting for your confirmation" and the sender sees which algorithms failed and which will be used. Cancel aborts the transfer like the Abort button, and `SendAborted` resets the receiver.
+- **On the receiver:** it compares the signed layer list with the keys it handed out. It rejects a transfer below the minimum (before allocating anything for a file), and otherwise shows "Encrypted with X of Y requested algorithms", as a warning naming the left-out algorithms when Y > X.
+
+**Why a remote attacker can't force a downgrade:** the self-test takes no network input. Keys, encapsulation and decapsulation are all local to the sender's tab. What can make an algorithm fail is its code failing to download (a flaky network, the host, or someone resetting connections at the right moment) or the device running out of memory. The minimum and the explicit confirmation bound that. Dropping a layer is safe for the protocol: the receiver handed out keys for every requested type and simply doesn't use some of them, and the combiner transcript and the signed layer list bind the reduced set, so nobody else can shrink it further.
+
+Signature schemes can't be dropped, because the fingerprint pins the whole signer set. They are checked on every real signature instead ([`signatures.ts`](../client/src/utils/encryption/signatures.ts)):
+
+- **Sender:** `packForWire` verifies each fresh signature and checks that a one-bit change to the message makes it fail (`signatureBehaves`). If not, it throws and nothing is sent.
+- **Receiver:** after a signature verifies, `unpackFromWire` checks that the same signature fails on an altered message (`verifierRejectsAlteredMessage`). A verifier that accepts anything would otherwise fail open; the transfer is rejected as `verifier-self-test-failed`.
+
 ## What is **not** in the cascade
 
-- File name and MIME type — these live in the signed `file-meta` envelope, not inside the cascade. See `file-flow.md` § Filename leakage.
+- File size, chunk count and the ciphertext digest — these live in the signed `file-meta` envelope. The file's name and MIME type **are** encrypted (a header at the front of the plaintext). See `file-flow.md` § File metadata.
 - `transferTimer` / `SendStarted` payload — those are UI-only metadata, never carry secret data.

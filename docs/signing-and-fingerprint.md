@@ -66,7 +66,7 @@ Signing is mandatory. There is no unsigned mode: the signalling server relays th
 2. The wire **must** be `signed: true`. Returns `{ ok: false, reason: 'downgrade' }` otherwise.
 3. The signer list must contain only known signature schemes, no duplicates, always Dilithium, and exactly one signature per signer (`'malformed'` otherwise).
 4. The fingerprint of the signer set must start with `expectedFingerprint` (leading-byte match — the comparison is over whatever the OOB code carried). Since the fingerprint covers **every** signer, stripping a signer to downgrade (e.g. dropping SPHINCS+) changes it and fails here.
-5. **Every** signature must verify under its signer's key ([`verifyDetached`](../client/src/utils/encryption/signatures.ts)). One failure returns `'signature-invalid'`. A forger therefore has to break every scheme in the sender's tier.
+5. **Every** signature must verify under its signer's key ([`verifyDetached`](../client/src/utils/encryption/signatures.ts)). One failure returns `'signature-invalid'`. A forger therefore has to break every scheme in the sender's tier. Each verified signature must also **fail** on a one-bit-altered message, or the result is `'verifier-self-test-failed'` (a verifier that accepts anything would fail open). The sender runs the same check on each signature it makes, before sending.
 6. The inner JSON (`message`) is `{ v: 1, roomId, keysDigest, payload }`. `roomId` must equal this room (`'wrong-room'`) and `keysDigest` (SHA-256 of the public-key bundle the receiver handed out for this Send) must match (`'wrong-recipient'`). This stops a valid signature from being replayed into another room or onto another receiver.
 
 On success it also returns the list of schemes that verified; the receive page shows it ("✓ Signatures verified (Dilithium Crystals, Falcon Crypto, MAYO-5)").
@@ -89,6 +89,7 @@ A per-chunk signature would add kilobytes per 64 KB chunk (tens of kilobytes wit
 | `downgrade` | The payload was not signed. Senders always sign, so treat as forgery/MITM. |
 | `fingerprint-mismatch` | The sender's signer set is not the one the URL/OOB code points at. Likely cause: the sender changed the authentication strength, or refreshed after its session storage was lost, before the URL was re-shared. Worst case: active MITM, or a signer was stripped. The receiver re-shows the OOB code prompt so the user can retry. |
 | `signature-invalid` | At least one signature did not verify under its signer's public key. Definitely tampered with. |
+| `verifier-self-test-failed` | A signature verified, but this browser's verifier also accepted it on a one-bit-altered message. The local library is broken (it would accept forgeries), so the transfer can't be trusted. |
 | `wrong-room` | Validly signed, but for a different room. Replay attempt. |
 | `wrong-recipient` | Validly signed, but encrypted to a different receiver's keys (e.g. another tab in the same room answered the key request). |
 | `malformed` | JSON parse failure, unknown/duplicate signer, missing Dilithium, or signature count mismatch. Usually a corrupt relay frame. |
