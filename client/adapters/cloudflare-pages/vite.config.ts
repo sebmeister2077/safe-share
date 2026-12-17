@@ -11,6 +11,7 @@ export default extendConfig(baseConfig, () => {
         input: ["src/entry.cloudflare-pages.tsx", "@qwik-city-plan"],
       },
     },
-    plugins: [cloudflarePagesAdapter()],
+    // The adapter only auto-detects top-level public files; dot-folders must be listed or SSR answers 404.
+    plugins: [cloudflarePagesAdapter({ staticPaths: ["/.well-known/security.txt"] })],
   };
 });

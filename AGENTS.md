@@ -39,6 +39,8 @@ client/                      Qwik + Qwik City (SSR) + Vite + Tailwind
   vercel.json, public/_headers            static-asset headers only (see "Deployment")
 docs/                        architecture docs — index in docs/README.md
 .github/workflows/           ci.yml (PR/main checks), main_sfs-dev-api.yml (backend deploy to Fly)
+LICENSE                      AGPL-3.0-only (both package.json files declare it)
+SECURITY.md                  vulnerability reporting policy; client/public/.well-known/security.txt (RFC 9116) points to it
 ```
 
 ## Commands (verified)
@@ -111,6 +113,8 @@ These were established by a security audit; each has a test or was verified end-
 - `prepareKeyGens` WASM keygens can't be interrupted; the abort signal only stops the wait.
 - `client/.vercel/output` is a stale local build artifact (June 2026, old Vercel adapter) — ignore it.
 - `README copy.md` is an old requirements scratchpad, not documentation.
+- `client/public/.well-known/security.txt` has an `Expires` date (RFC 9116, at most a year ahead) — renew it before it lapses, and keep its contacts in sync with `SECURITY.md` and `REPORT_VULNERABILITY_URL` in `constants/links.ts`.
+- The project is AGPL-3.0: the footer's source-code link is how the live site offers its source to network users (AGPL §13) — don't remove it.
 
 ## Known gaps / backlog
 

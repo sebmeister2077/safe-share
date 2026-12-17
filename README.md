@@ -22,6 +22,8 @@ The goal is resistance against *"harvest now, decrypt later"* attacks: an advers
 - [Current status](#current-status)
 - [Roadmap](#roadmap)
 - [Security considerations](#security-considerations)
+- [Reporting vulnerabilities](#reporting-vulnerabilities)
+- [License](#license)
 
 ---
 
@@ -251,4 +253,14 @@ Firebase authentication, payments, saved user settings, anonymous-user toggle.
 - **Security headers / CSP:** every server-rendered page gets a Content-Security-Policy with a per-request script nonce plus `'strict-dynamic'`, HSTS, and anti-framing headers from [`client/src/routes/plugin@security-headers.ts`](client/src/routes/plugin@security-headers.ts). Injected inline scripts and event handlers are blocked. Static-host header files (`client/vercel.json`, `client/public/_headers`) only cover static assets and don't apply to SSR responses. The plugin is skipped in `vite dev`.
 - **Mandatory signing:** every transfer is signed by every scheme in the sender's signing identity and receive links must carry the sender's fingerprint (or an out-of-band code mode); there is no unsigned mode.
 - **This project has not been independently audited.** Do not rely on it for high-stakes secrets yet.
+
+## Reporting vulnerabilities
+
+Please report security issues privately, never in a public issue. See [SECURITY.md](SECURITY.md) for how, what's in scope and the safe-harbour terms.
+
+## License
+
+Copyright (C) 2026 sebmeister2077.
+
+Licensed under the [GNU Affero General Public License v3.0 only](LICENSE) (`AGPL-3.0-only`). If you run a modified version as a network service, the AGPL requires you to offer its users the corresponding source code.
 

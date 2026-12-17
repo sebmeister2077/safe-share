@@ -5,6 +5,7 @@
     "node": ">=15.0.0"
   },
   "private": true,
+  "license": "AGPL-3.0-only",
   "scripts": {
     "build": "qwik build",
     "build.client": "vite build",
