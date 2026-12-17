@@ -5,10 +5,11 @@ import {
     DATA_CHANNEL_BUFFER_LOW_WATERMARK,
 } from '~/constants/transportLimits';
 
-// Public STUN server is enough for most direct connections. Hardest NATs would
-// additionally need a TURN server; otherwise the WebSocket relay fallback is used.
+// Cloudflare's STUN server: Cloudflare already fronts the site, so no extra third party
+// (previously Google) learns users' IPs. Hardest NATs would additionally need a TURN
+// server; otherwise the WebSocket relay fallback is used.
 const RTC_CONFIG: RTCConfiguration = {
-    iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+    iceServers: [{ urls: 'stun:stun.cloudflare.com:3478' }],
 };
 
 const DATA_CHANNEL_LABEL = 'secure-transfer';

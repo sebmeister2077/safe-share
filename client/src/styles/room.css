@@ -28,6 +28,18 @@
     font-size: 0.9375rem;
 }
 
+.page__header .page__note {
+    margin-top: 6px;
+    font-size: var(--text-sm);
+    color: var(--text-muted);
+}
+
+.page__note a {
+    color: var(--accent-text);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
 .stack {
     display: flex;
     flex-direction: column;

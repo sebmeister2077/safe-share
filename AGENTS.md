@@ -22,7 +22,9 @@ client/                      Qwik + Qwik City (SSR) + Vite + Tailwind
   src/routes/plugin@security-headers.ts   per-request CSP nonce + HSTS etc. for every SSR response
   src/global.css             design tokens (CSS variables) — tailwind.config.js maps onto them
   src/styles/room.css        styles shared by the share and receive pages
-  src/components/layout/     header, footer, logo; src/constants/links.ts holds the public repo/docs URLs
+  src/components/layout/     header, footer, logo; src/constants/links.ts holds the public repo/docs URLs and CONTACT_EMAIL
+  src/routes/privacy/, terms/ GDPR privacy policy and terms of use (src/components/legal/LegalPage.tsx) — keep in sync
+                             with what the app processes and which providers it uses (Fly.io, Vercel, Cloudflare + its STUN)
   src/utils/encryption/      encryptData / decryptData (KEM cascade), kemCombiner (HKDF), prepareKeyGens,
                              signatures (detached sign/verify for every signature scheme),
                              handlePrepareEncription (sender key request), receiverAuth (link secret + MAC),
@@ -78,7 +80,7 @@ These were established by a security audit; each has a test or was verified end-
 5. **Received files are saved as `application/octet-stream`**, never with the sender's MIME type (blob URLs inherit the app origin → XSS). File metadata goes through `validateFileMeta` before any allocation; chunks must match `expectedChunkLength`. The file's name and type travel **inside** the cascade (`encodeFileHeader` / `decodeFilePlaintext`), never in the signed-but-unencrypted `file-meta`.
 6. **CSP: scripts run only with the per-request nonce** (`'strict-dynamic'`). Never add `'unsafe-eval'`, inline event-handler attributes, or un-nonced `<script>`; inline scripts must use `useServerData('nonce')`. New network origins go in `utils/securityHeaders.ts` (`connect-src`). (`securityHeaders.test.ts`)
 7. **Origins and client IPs:** backend accepts browser origins only from `CLIENT_URL` (HTTP CORS *and* WebSocket `allowRequest`); per-IP limits use `CLIENT_IP_HEADER` (`Fly-Client-IP` in prod) or the right-most `X-Forwarded-For` hop — never the left-most. (`abuse-control.service.spec.ts`)
-8. **Never log secrets or raw room ids** (room ids are join credentials; use `logId()` in the gateway). Never log plaintext, keys, codes or the link secret.
+8. **Never log secrets, raw room ids or client IPs** (room ids are join credentials; use `logId()` in the gateway; IPs are personal data and stay in memory for rate limits only). Never log plaintext, keys, codes or the link secret. (`abuse-control.service.spec.ts`)
 9. **Private keys never leave the receiver** and are discarded after a successful decrypt; each Send requests fresh keys.
 
 ## Conventions

@@ -61,7 +61,8 @@ export class AbuseControlService implements OnModuleDestroy {
         const ip = this.ipOf(socket);
         const open = this.perIpConnections.get(ip) ?? new Set<string>();
         if (open.size >= ABUSE_LIMITS.perIpConnections) {
-            this.logger.warn(`Refusing connection from ${ip}: ${open.size} already open`);
+            // IPs stay in memory only; logs are kept by the host and must not contain personal data.
+            this.logger.warn(`Refusing connection: per-IP cap hit (${open.size} already open)`);
             return false;
         }
         open.add(socket.id);
@@ -92,7 +93,7 @@ export class AbuseControlService implements OnModuleDestroy {
         const ip = this.ipOf(socket);
         const used = this.perIpRooms.get(ip) ?? 0;
         if (used >= ABUSE_LIMITS.perIpRooms) {
-            this.logger.warn(`CreateRoom rejected from ${ip}: per-IP cap hit (${used})`);
+            this.logger.warn(`CreateRoom rejected from ${socket.id}: per-IP cap hit (${used})`);
             return { ok: false, reason: 'per-ip-room-limit' };
         }
         return { ok: true };
@@ -126,7 +127,7 @@ export class AbuseControlService implements OnModuleDestroy {
             bucket.lastRefillAt = now;
         }
         if (bucket.tokens < 1) {
-            this.logger.warn(`rate-limit ${event} from ${socket.id} (${this.ipOf(socket)})`);
+            this.logger.warn(`rate-limit ${event} from ${socket.id}`);
             return false;
         }
         bucket.tokens -= 1;

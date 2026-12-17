@@ -1,0 +1,68 @@
+.legal {
+    display: flex;
+    flex-direction: column;
+    gap: 28px;
+    max-width: 46rem;
+    margin: 0 auto;
+    padding: 56px 20px 32px;
+    line-height: 1.65;
+    color: var(--text-secondary);
+}
+
+.legal header {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.legal h1 {
+    margin: 0;
+    font-size: 1.875rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--text-primary);
+}
+
+.legal .legal__updated {
+    margin: 0;
+    font-size: var(--text-sm);
+    color: var(--text-muted);
+}
+
+.legal section {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.legal h2 {
+    margin: 0;
+    font-size: 1.125rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.legal p,
+.legal ul {
+    margin: 0;
+    font-size: 0.9375rem;
+}
+
+.legal ul {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-left: 1.25rem;
+    list-style: disc;
+}
+
+.legal strong {
+    color: var(--text-primary);
+    font-weight: 600;
+}
+
+.legal a {
+    color: var(--accent-text);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}

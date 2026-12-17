@@ -872,6 +872,10 @@ export default component$(() => {
             <header class="page__header">
                 <h1>Share a secret</h1>
                 <p>Everything is encrypted in your browser before it leaves. Send the link below over a channel you trust.</p>
+                <p class="page__note">
+                    Transfers go peer-to-peer when possible, so you and the receiver can see each other's IP address.{' '}
+                    <a href="/privacy/">Privacy policy</a>
+                </p>
             </header>
 
             <section class="surface card-row">

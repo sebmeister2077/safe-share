@@ -4,7 +4,7 @@ import SectionHeading from './SectionHeading';
 const points = [
     { label: 'No accounts', body: 'No login, no email, nothing tied to your identity.' },
     { label: 'No plaintext storage', body: 'The server only ever sees opaque ciphertext for the seconds the room is open.' },
-    { label: 'No persistent room', body: 'Rooms vanish when the sender leaves. Nothing is written to disk.' },
+    { label: 'No persistent room', body: 'Rooms live only in server memory and vanish when the sender leaves. No transfer data is written to disk.' },
     { label: 'Out-of-band trust', body: 'The fingerprint in the link lets the receiver detect a swapped sender key.' },
 ];
 
@@ -38,8 +38,13 @@ export default component$(() => {
                     ))}
                 </ul>
                 <p class="mt-6 border-t border-line pt-4 text-sm text-fg-muted">
-                    Caveat: the host serving these files still sees your IP address and TLS metadata, like any website. Self-host the
-                    client if that matters to you.
+                    Caveat: like any website, our hosting providers and the relay server see your IP address while you're connected (the
+                    relay keeps it in memory only, for rate limiting). Peer-to-peer links also show the sender's and receiver's IP addresses
+                    to each other. No cookies, no analytics.{' '}
+                    <a href="/privacy/" class="text-accent-text underline underline-offset-2">
+                        Read the privacy policy
+                    </a>
+                    .
                 </p>
             </div>
         </section>

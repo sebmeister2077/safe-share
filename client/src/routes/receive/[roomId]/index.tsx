@@ -683,6 +683,10 @@ export default component$(() => {
             <header class="page__header">
                 <h1>Receive a secret</h1>
                 <p>Decryption happens in your browser. Private keys never leave this device.</p>
+                <p class="page__note">
+                    Transfers go peer-to-peer when possible, so you and the sender can see each other's IP address.{' '}
+                    <a href="/privacy/">Privacy policy</a>
+                </p>
             </header>
 
             <section class="surface card-row">

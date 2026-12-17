@@ -4,3 +4,7 @@ export const REPO_URL = 'https://github.com/sebmeister2077/safe-file-share';
 export const DOCS_URL = `${REPO_URL}/tree/main/docs`;
 export const SECURITY_MODEL_URL = `${REPO_URL}/blob/main/docs/security-model.md`;
 export const REPORT_VULNERABILITY_URL = `${REPO_URL}/security/advisories/new`;
+
+// Public contact for privacy requests and abuse reports, shown on /privacy and /terms.
+export const CONTACT_EMAIL = 'privacy@safeshare.live';
+export const LEGAL_LAST_UPDATED = '17 December 2026';

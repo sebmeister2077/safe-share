@@ -16,7 +16,7 @@
 
 @media (min-width: 720px) {
     .inner {
-        grid-template-columns: 2fr 1fr 1fr;
+        grid-template-columns: 2fr 1fr 1fr 1fr;
     }
 }
 

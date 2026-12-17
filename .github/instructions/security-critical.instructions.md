@@ -14,6 +14,6 @@ You are editing code that enforces the security model described in `docs/securit
 5. Received files: `validateFileMeta` before allocating, exact chunk lengths, Blob type `application/octet-stream`.
 6. CSP nonce + `'strict-dynamic'`, no `'unsafe-eval'`, HSTS (`client/src/utils/securityHeaders.test.ts`).
 7. Origin allow-list from `CLIENT_URL` for CORS and WebSocket; client IP from `CLIENT_IP_HEADER` or right-most `X-Forwarded-For` (`backend/src/gateway/abuse-control.service.spec.ts`).
-8. No secrets, plaintext, codes, link secrets or raw room ids in logs or error messages.
+8. No secrets, plaintext, codes, link secrets, raw room ids or client IPs in logs or error messages.
 
 Changing the wire format (envelope, MAC input, join/code payloads, socket event payloads) breaks a mixed deployment: ship backend and client together and say so. If you intentionally change an invariant, update `docs/security-model.md` and `AGENTS.md` in the same change.

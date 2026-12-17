@@ -65,7 +65,7 @@ export class RoomGateway implements OnModuleInit, OnModuleDestroy {
 
         this.server.on('connection', (socket) => {
             const currentId = socket.id;
-            this.logger.log(`connect ${currentId} (${this.abuseControl.ipOf(socket)})`);
+            this.logger.log(`connect ${currentId}`);
             socket.on('disconnect', () => {
                 this.logger.log(`disconnect ${currentId}`);
                 this.pendingJoins.delete(currentId);
