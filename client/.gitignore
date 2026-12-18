@@ -46,3 +46,7 @@ lerna-debug.log*
 
 # Cloudflare
 functions/**/*.js
+
+# Playwright
+test-results/
+playwright-report/

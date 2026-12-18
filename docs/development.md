@@ -31,6 +31,10 @@ cd ..\client; npm ci
 | `CLIENT_URL` | `https://safeshare.live` | Comma-separated browser-origin allow-list for CORS **and** WebSocket upgrades. Unset outside production ⇒ any origin. |
 | `CLIENT_IP_HEADER` | `Fly-Client-IP` | Header (set by the edge proxy, not spoofable) carrying the client IP for per-IP limits. Takes precedence over `TRUST_PROXY`. |
 | `TRUST_PROXY` | `false` | `true` behind a single trusted proxy: use the right-most `X-Forwarded-For` hop. |
+| `SMTP_URL` | `smtps://user:pass@smtp.example.com:465` | Secret (`fly secrets set`). Enables the hourly CSP-violation digest email; unset ⇒ the digest is only logged. Never logged. |
+| `SMTP_FROM` | `safeshare <reports@safeshare.live>` | Optional sender address for the digest; defaults to `CSP_REPORT_EMAIL_TO`. |
+| `CSP_REPORT_EMAIL_TO` | `security@safeshare.live` | Digest recipient (default `security@safeshare.live`). |
+| `CSP_REPORT_EMAIL_ENABLED` | `false` | `false` turns the digest email off (reports are still accepted and the digest is logged). Any other value or unset ⇒ email is sent when `SMTP_URL` is set. |
 
 ## Running locally
 
@@ -64,6 +68,10 @@ Checks worth doing after relevant changes:
 - Origin enforcement: `curl.exe -s -o NUL -w "%{http_code}" -H "Origin: https://evil.example" "http://localhost:3000/socket.io/?EIO=4&transport=polling"` → `403`.
 - Text transfer (relay and peer-to-peer), file transfer, receiver reload, backend restart (both sides should rejoin), wrong/expired code (receiver shows "link expired").
 
+The text-transfer part of this is automated: `cd client; npm run test.e2e` (Playwright, Chromium) builds the preview, starts the backend on :3000 and the preview on :4173 (reusing servers already listening there — stop stale ones first), sends a secret from `/share/<id>` to the generated link in a second browser context, and fails on any CSP violation or page error. First run: `npx playwright install chromium`.
+
+CSP reporting: pages report violations to `<PUBLIC_API_URL>/csp-report` (`report-to` in Chromium, `report-uri` elsewhere). Without `SMTP_URL` the backend logs one sanitized digest per hour. To exercise the endpoint by hand, POST one of the bodies from `backend/src/csp-report/csp-report.spec.ts` with `Content-Type: application/csp-report` (send it from a file with `--data-binary @file`; PowerShell strips quotes from inline JSON) and expect `204`.
+
 ## Tests, lint, type-check
 
 | | Client | Backend |
@@ -77,11 +85,27 @@ Existing suites: `receiverAuth.test.ts` (MAC), `payload.test.ts` (multi-signatur
 
 ## CI and deployment
 
-- **CI** — `.github/workflows/ci.yml` on every PR and push to `main`: for each package `npm ci`, production audit, type-check, lint (client), tests, build.
-- **Backend deploy** — `.github/workflows/main_sfs-dev-api.yml` on push to `main` touching `backend/**`: build, test, `flyctl deploy` (app `sahe-file-share`, config `backend/fly.toml`, secret `FLY_API_TOKEN`).
-- **Client deploy** — production is `https://safeshare.live`. The repo's build targets Cloudflare Pages (`npm run build` → `qwik build`, server build via `adapters/cloudflare-pages`; `npm run deploy` → `wrangler pages deploy ./dist`), while a `vercel.json` also exists and the owner reports Vercel. Treat the host as unconfirmed and keep security headers in the app (`routes/plugin@security-headers.ts`), not in host config. After a deploy, verify with `curl -I https://safeshare.live/`.
+- **CI** — `.github/workflows/ci.yml` on every PR and push to `main`: for each package `npm ci`, production audit, type-check, lint (client), tests, build; plus the Playwright `e2e` job.
+- **Backend deploy** — `.github/workflows/main_sfs-dev-api.yml` on push to `main` touching `backend/**`: build, test, `flyctl deploy` (app `sahe-file-share`, config `backend/fly.toml`, secret `FLY_API_TOKEN`). Fly polls `GET /health` and restarts a hung machine. Set `SMTP_URL` (and optionally `SMTP_FROM`) with `fly secrets set` to email CSP digests.
+- **Client deploy** — production is `https://safeshare.live`, deployed automatically by Vercel's git integration (confirmed by the owner; build settings live in the Vercel project). Responses reach users through Cloudflare, and the repo also keeps a Cloudflare Pages build (`adapters/cloudflare-pages`, `npm run deploy` → `wrangler pages deploy ./dist`). Keep security headers in the app (`routes/plugin@security-headers.ts`), not in host config. After a deploy, verify with `curl -I https://safeshare.live/`.
 - Protocol changes (socket payloads, wire envelope, MAC input) require deploying backend and client together.
 - Actions are pinned to commit SHAs (Dependabot updates them weekly).
+
+### CSP digest email
+
+Free setup with Cloudflare Email Service (the domain's DNS is already on Cloudflare). On the free plan it only sends to **verified destination addresses**, which is all the digest needs; those sends don't count against any quota.
+
+1. Dashboard → **Email Service → Email Routing → Destination Addresses**: add the inbox that should receive digests (e.g. a personal address) and click the verification link Cloudflare emails.
+2. **Email Service → Email Sending**: onboard `safeshare.live` (Cloudflare adds the SPF/DKIM DNS records).
+3. Create an API token with the **Email Sending: Edit** permission (account-owned recommended).
+4. Set the secrets — the SMTP username is the literal `api_token`; the recipient must be the verified address from step 1 (a routed address such as `security@safeshare.live` is not one):
+   ```powershell
+   fly secrets set SMTP_URL="smtps://api_token:<API_TOKEN>@smtp.mx.cloudflare.net:465" SMTP_FROM="reports@safeshare.live" CSP_REPORT_EMAIL_TO="<verified inbox>"
+   ```
+   Secrets override the `CSP_REPORT_EMAIL_TO` default in `fly.toml`. Setting secrets restarts the machine.
+5. Check `fly logs`: no "SMTP_URL not set" line at startup; after a report, an hourly `[safeshare] N CSP violation report(s)` line marks a sent digest.
+
+Pause emails at any time with `fly secrets set CSP_REPORT_EMAIL_ENABLED=false` (reports keep being accepted and logged); `fly secrets unset CSP_REPORT_EMAIL_ENABLED` turns them back on.
 
 ## Common tasks
 

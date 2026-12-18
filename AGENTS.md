@@ -10,12 +10,16 @@ This is the single source of truth for any LLM agent (GitHub Copilot, Claude, et
 
 ```
 backend/                     NestJS 11 + Socket.IO 4 signalling/relay server (in-memory, no DB)
-  src/main.ts                HTTP bootstrap, CORS via constants/origins.ts
+  src/main.ts                HTTP bootstrap, CORS via constants/origins.ts, the only JSON body parser (CSP reports, 32 KB)
+  src/app.controller.ts      GET /health (Fly http check)
+  src/csp-report/            POST /csp-report: sanitizes CSP violation reports (no query/room ids/IPs), rate-limits per IP,
+                             hourly digest by SMTP (SMTP_URL secret) to CSP_REPORT_EMAIL_TO, else logged
+  src/common/client-ip.ts    resolveClientIp — shared by the gateway and HTTP endpoints
   src/gateway/gateway.ts     ALL socket events: rooms, join codes, key handshake relay, WebRTC signalling, relay
   src/gateway/abuse-control.service.ts   per-IP / per-event rate limits, room caps, client-IP resolution
-  src/constants/             abuse.ts (limits), origins.ts (CLIENT_URL allow-list), transportLimits.ts, time.ts
+  src/constants/             abuse.ts (limits), origins.ts (CLIENT_URL allow-list), cspReport.ts (report caps), transportLimits.ts, time.ts
   src/enums/SocketEventTypes.ts          event names — MUST mirror client/src/enums/SocketEventTypes.ts
-  fly.toml                   Fly.io deploy config (env: CLIENT_URL, CLIENT_IP_HEADER)
+  fly.toml                   Fly.io deploy config (env: CLIENT_URL, CLIENT_IP_HEADER, CSP_REPORT_EMAIL_TO; /health check)
 client/                      Qwik + Qwik City (SSR) + Vite + Tailwind
   src/routes/share/[roomId]/index.tsx     sender page (room setup, key request, encrypt, send)
   src/routes/receive/[roomId]/index.tsx   receiver page (link parsing, keygen, verify, decrypt)
@@ -31,7 +35,9 @@ client/                      Qwik + Qwik City (SSR) + Vite + Tailwind
                              cryptoLazy (lazy imports of every PQC lib), selfTest (pre-send KEM self-test)
   src/utils/transport/       payload.ts (wire format, multi-signature envelope, identity fingerprint, file-meta validation),
                              webrtc.ts (per-receiver peers), socketUrl.ts
-  src/utils/securityHeaders.ts            CSP / header builder used by the plugin
+  src/utils/securityHeaders.ts            CSP / header builder used by the plugin (report-uri + report-to → API /csp-report)
+  src/utils/browserSupport.ts             feature check run first by both room pages (blocks on missing Web Crypto/WASM/storage;
+                                          without WebRTC only the text relay works)
   src/utils/seo.ts           canonical URL (origin + path only) and Open Graph/Twitter tags, rendered by components/router-head
   src/constants/             transportLimits.ts (mirrors backend), time.ts (keyExchangeTimeoutMs)
   src/enums/                 encryptionTypes, encryptionDuration (encryption + authentication tiers),
@@ -53,6 +59,7 @@ Run from the package directory. Node 20+ (CI uses 20). Windows/PowerShell is the
 | Dev server | `npm run dev` (Vite SSR, :5173 — **no CSP in dev**) | `npm run start:dev` (:3000) |
 | Type-check | `npm run build.types` | `npm run build` |
 | Unit tests | `npm test` (Vitest, `src/**/*.test.ts`) | `npx jest --runInBand` (`src/**/*.spec.ts`) |
+| Browser E2E | `npm run test.e2e` (Playwright, `e2e/*.spec.ts`; builds the preview + starts the backend itself; reuses servers already on :3000/:4173) | — |
 | Lint | `npx eslint "src/**/*.ts*"` (`npm run lint` swallows errors) | `npm run lint` (auto-fixes) |
 | Prod-like build | `npm run build.client` then `npm run build.preview`, serve with `npx vite preview --port 4173` | `npm run build` then `node dist/main.js` |
 | Dependency audit | `npm audit --omit=dev --audit-level=high` | same |
@@ -82,7 +89,7 @@ These were established by a security audit; each has a test or was verified end-
 5. **Received files are saved as `application/octet-stream`**, never with the sender's MIME type (blob URLs inherit the app origin → XSS). File metadata goes through `validateFileMeta` before any allocation; chunks must match `expectedChunkLength`. The file's name and type travel **inside** the cascade (`encodeFileHeader` / `decodeFilePlaintext`), never in the signed-but-unencrypted `file-meta`.
 6. **CSP: scripts run only with the per-request nonce** (`'strict-dynamic'`). Never add `'unsafe-eval'`, inline event-handler attributes, or un-nonced `<script>`; inline scripts must use `useServerData('nonce')`. New network origins go in `utils/securityHeaders.ts` (`connect-src`). (`securityHeaders.test.ts`)
 7. **Origins and client IPs:** backend accepts browser origins only from `CLIENT_URL` (HTTP CORS *and* WebSocket `allowRequest`); per-IP limits use `CLIENT_IP_HEADER` (`Fly-Client-IP` in prod) or the right-most `X-Forwarded-For` hop — never the left-most. (`abuse-control.service.spec.ts`)
-8. **Never log secrets, raw room ids or client IPs** (room ids are join credentials; use `logId()` in the gateway; IPs are personal data and stay in memory for rate limits only). Never log plaintext, keys, codes or the link secret. (`abuse-control.service.spec.ts`)
+8. **Never log secrets, raw room ids or client IPs** (room ids are join credentials; use `logId()` in the gateway; IPs are personal data and stay in memory for rate limits only). Never log plaintext, keys, codes or the link secret. CSP violation reports pass through `parseCspReports`, which drops query strings, room ids, foreign URL paths, script samples and IPs before anything is logged or mailed. (`abuse-control.service.spec.ts`, `csp-report.spec.ts`)
 9. **Private keys never leave the receiver** and are discarded after a successful decrypt; each Send requests fresh keys.
 
 ## Conventions
@@ -98,9 +105,9 @@ These were established by a security audit; each has a test or was verified end-
 
 ## Deployment
 
-- **Backend:** Fly.io app `sahe-file-share` (`https://sahe-file-share.fly.dev`), deployed by `.github/workflows/main_sfs-dev-api.yml` on pushes to `main` touching `backend/**`. Env in `backend/fly.toml`: `NODE_ENV=production`, `CLIENT_URL=https://safeshare.live`, `CLIENT_IP_HEADER=Fly-Client-IP`. In production an unset `CLIENT_URL` rejects all browser origins. **Fly secrets override `fly.toml` `[env]`:** a stale `CLIENT_URL` secret once made production reject `https://safeshare.live` (socket.io answers `{"code":4,"message":"Forbidden"}`, which the browser reports as a missing `Access-Control-Allow-Origin`). The backend logs `Allowed browser origins: …` at startup; check `fly logs` / `fly secrets list` first.
-- **Client:** production domain `https://safeshare.live`, server-rendered. **The hosting platform is unconfirmed:** the owner reports Vercel SSR, but `client/package.json` builds with the Cloudflare Pages adapter (`npm run deploy` → `wrangler pages deploy`), the Vercel Edge adapter was removed in commit `3d99b0d`, and the live site answers with `Server: cloudflare` and no `x-vercel-id`. Consequences: don't rely on `vercel.json` / `public/_headers` for SSR responses — security headers for HTML come from `routes/plugin@security-headers.ts`. Ask the owner before changing build/deploy config.
-- **CI:** `.github/workflows/ci.yml` runs audit, type-check, lint, tests and build for both packages on PRs and `main`. Actions are pinned to commit SHAs; Dependabot (`.github/dependabot.yml`) bumps npm deps and action SHAs weekly.
+- **Backend:** Fly.io app `sahe-file-share` (`https://sahe-file-share.fly.dev`), deployed by `.github/workflows/main_sfs-dev-api.yml` on pushes to `main` touching `backend/**`. Env in `backend/fly.toml`: `NODE_ENV=production`, `CLIENT_URL=https://safeshare.live`, `CLIENT_IP_HEADER=Fly-Client-IP`, `CSP_REPORT_EMAIL_TO=security@safeshare.live`; secrets `SMTP_URL` (and optional `SMTP_FROM`) enable the CSP digest email — without them, or with `CSP_REPORT_EMAIL_ENABLED=false`, the digest is only logged (free Cloudflare SMTP setup: `docs/development.md#csp-digest-email`). Fly restarts the machine when `GET /health` fails. In production an unset `CLIENT_URL` rejects all browser origins. **Fly secrets override `fly.toml` `[env]`:** a stale `CLIENT_URL` secret once made production reject `https://safeshare.live` (socket.io answers `{"code":4,"message":"Forbidden"}`, which the browser reports as a missing `Access-Control-Allow-Origin`). The backend logs `Allowed browser origins: …` at startup; check `fly logs` / `fly secrets list` first.
+- **Client:** production domain `https://safeshare.live`, server-rendered. The owner confirms deploys are automated via **Vercel** (git integration; its build settings live in the Vercel project, not in this repo). Responses still arrive through Cloudflare (`Server: cloudflare`, no `x-vercel-id`), and `client/package.json` also carries a Cloudflare Pages build (`adapters/cloudflare-pages`, `npm run deploy` → `wrangler pages deploy`; the Vercel Edge adapter was removed in commit `3d99b0d`). Consequences: don't rely on `vercel.json` / `public/_headers` for SSR responses — security headers for HTML come from `routes/plugin@security-headers.ts`; after adding static files outside the `public/` root (e.g. `.well-known/`), check they are served live. Ask the owner before changing build/deploy config.
+- **CI:** `.github/workflows/ci.yml` runs audit, type-check, lint, tests and build for both packages, plus a Playwright `e2e` job (share → receive text transfer on the preview build, fails on CSP violations), on PRs and `main`. Actions are pinned to commit SHAs; Dependabot (`.github/dependabot.yml`) bumps npm deps and action SHAs weekly.
 
 ## Gotchas (learned the hard way)
 
@@ -118,7 +125,7 @@ These were established by a security audit; each has a test or was verified end-
 
 ## Known gaps / backlog
 
-Tracked in `TODOS.md`; the security-relevant ones are in [docs/security-model.md#known-gaps](docs/security-model.md#known-gaps). Highlights: anyone holding the full link can still act as the receiver (a short authentication string between the two screens is the planned fix); file size and timing are visible (no padding); `style-src` still allows `'unsafe-inline'`; WebRTC reveals peers' IPs (no relay-only mode).
+Tracked in `TODOS.md`; the security-relevant ones are in [docs/security-model.md#known-gaps](docs/security-model.md#known-gaps). Highlights: anyone holding the full link can still act as the receiver (a short authentication string between the two screens is the planned fix); file size and timing are visible (no padding); `style-src` still allows `'unsafe-inline'`; WebRTC reveals peers' IPs (no relay-only mode); no TURN server, so file transfers fail where a direct connection is impossible (planned: Cloudflare Realtime TURN, see `docs/transport.md`).
 
 Algorithm self-test: the sender round-trips each KEM before first use per tab. Failing ones are dropped only with the sender's confirmation and never below 3 KEMs over 2 hardness problems (`cascadeStrength` in `utils/encryption/selfTest.ts`, also enforced by the receiver; every tier must meet it on its own). Every signature must verify and must fail on a one-bit-altered message, on both sides (`signatureBehaves` / `verifierRejectsAlteredMessage`). Signers can't be dropped (the fingerprint pins the set), so a failing signer blocks the send.
 

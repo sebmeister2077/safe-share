@@ -25,6 +25,8 @@
 
 -Optional "relay only" mode for users who must not reveal their IP to the other peer (deferred).
 
+-TURN server (future). Without it, file transfers fail where WebRTC can't connect directly (symmetric NAT, UDP-blocking firewalls); text already falls back to the relay. Plan: Cloudflare Realtime TURN with short-lived credentials issued by the backend to admitted room members — see [docs/transport.md#planned-turn-relay](docs/transport.md#planned-turn-relay). Also unlocks the "relay only" mode above.
+
 -"Drop box" mode (asynchronous send). Sender uploads ciphertext + receiver public key while receiver is offline; receiver pulls when they show up. Server still can't read it. Solves the "both online at once" UX limitation.
 
 -✅ QR code handoff. Render the room link + one-time code as a QR for in-person sharing, which is the most realistic "trusted out-of-band channel."

@@ -15,6 +15,11 @@ primary_region = 'fra'
   CLIENT_URL = "https://safeshare.live"
   # Real client address for per-IP abuse limits; set by Fly Proxy, not spoofable by clients.
   CLIENT_IP_HEADER = "Fly-Client-IP"
+  # CSP violation digests (hourly) go here. Sending needs the SMTP_URL secret (free option:
+  # Cloudflare Email Service, see docs/development.md#csp-digest-email):
+  #   fly secrets set SMTP_URL="smtps://api_token:<token>@smtp.mx.cloudflare.net:465" SMTP_FROM="reports@safeshare.live"
+  # Without it, or with CSP_REPORT_EMAIL_ENABLED = "false", the digest is only written to the logs.
+  CSP_REPORT_EMAIL_TO = "security@safeshare.live"
 
 [http_service]
   internal_port = 3000
@@ -23,6 +28,14 @@ primary_region = 'fra'
   auto_start_machines = true
   min_machines_running = 1
   processes = ['app']
+
+  # Lets Fly restart the machine if the process hangs.
+  [[http_service.checks]]
+    grace_period = "15s"
+    interval = "30s"
+    method = "GET"
+    path = "/health"
+    timeout = "5s"
 
 [[vm]]
   memory = '256mb'

@@ -18,18 +18,32 @@ export function createNonce(): string {
 
 // The socket.io client talks to PUBLIC_API_URL over HTTPS (polling) and WSS.
 export function apiConnectSources(apiUrl: string | undefined): string[] {
-    if (!apiUrl) return [];
+    const origin = apiOrigin(apiUrl);
+    if (!origin) return [];
+    const url = new URL(origin);
+    const wsScheme = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    return [origin, `${wsScheme}//${url.host}`];
+}
+
+function apiOrigin(apiUrl: string | undefined): string | undefined {
+    if (!apiUrl) return undefined;
     try {
         const url = new URL(apiUrl);
-        if (url.protocol !== 'https:' && url.protocol !== 'http:') return [];
-        const wsScheme = url.protocol === 'https:' ? 'wss:' : 'ws:';
-        return [url.origin, `${wsScheme}//${url.host}`];
+        return url.protocol === 'https:' || url.protocol === 'http:' ? url.origin : undefined;
     } catch {
-        return [];
+        return undefined;
     }
 }
 
-export function buildContentSecurityPolicy(nonce: string, connectSources: string[]): string {
+// Violations are POSTed to the backend, which strips query strings and room ids and mails an hourly digest.
+export const CSP_REPORT_GROUP = 'csp-endpoint';
+
+export function cspReportUrl(apiUrl: string | undefined): string | undefined {
+    const origin = apiOrigin(apiUrl);
+    return origin ? `${origin}/csp-report` : undefined;
+}
+
+export function buildContentSecurityPolicy(nonce: string, connectSources: string[], reportUrl?: string): string {
     return [
         `default-src 'self'`,
         `script-src 'nonce-${nonce}' 'strict-dynamic' 'wasm-unsafe-eval' 'self' https: 'unsafe-inline'`,
@@ -44,12 +58,16 @@ export function buildContentSecurityPolicy(nonce: string, connectSources: string
         `base-uri 'none'`,
         `form-action 'self'`,
         `frame-ancestors 'none'`,
+        // report-to (Reporting API) wins where supported; report-uri covers Firefox and Safari.
+        ...(reportUrl ? [`report-uri ${reportUrl}`, `report-to ${CSP_REPORT_GROUP}`] : []),
     ].join('; ');
 }
 
 export function securityHeaders(nonce: string, apiUrl: string | undefined): Record<string, string> {
+    const reportUrl = cspReportUrl(apiUrl);
     return {
-        'Content-Security-Policy': buildContentSecurityPolicy(nonce, apiConnectSources(apiUrl)),
+        'Content-Security-Policy': buildContentSecurityPolicy(nonce, apiConnectSources(apiUrl), reportUrl),
+        ...(reportUrl ? { 'Reporting-Endpoints': `${CSP_REPORT_GROUP}="${reportUrl}"` } : {}),
         'Strict-Transport-Security': 'max-age=63072000; includeSubDomains',
         'X-Content-Type-Options': 'nosniff',
         'X-Frame-Options': 'DENY',

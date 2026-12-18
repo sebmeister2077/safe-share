@@ -28,4 +28,12 @@ describe('security headers', () => {
         expect(headers['Strict-Transport-Security']).toMatch(/^max-age=\d+/);
         expect(headers['Content-Security-Policy']).toContain(`frame-ancestors 'none'`);
     });
+
+    it('reports violations to the API with both report-uri and the Reporting API', () => {
+        const headers = securityHeaders('abc', 'https://api.example.com/socket');
+        expect(headers['Content-Security-Policy']).toContain('report-uri https://api.example.com/csp-report');
+        expect(headers['Content-Security-Policy']).toContain('report-to csp-endpoint');
+        expect(headers['Reporting-Endpoints']).toBe('csp-endpoint="https://api.example.com/csp-report"');
+        expect(securityHeaders('abc', undefined)['Content-Security-Policy']).not.toContain('report-');
+    });
 });

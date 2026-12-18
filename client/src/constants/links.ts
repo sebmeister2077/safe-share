@@ -7,4 +7,6 @@ export const REPORT_VULNERABILITY_URL = `${REPO_URL}/security/advisories/new`;
 
 // Public contact for privacy requests and abuse reports, shown on /privacy and /terms.
 export const CONTACT_EMAIL = 'privacy@safeshare.live';
+// Vulnerability reports and the backend's hourly CSP-violation digest (CSP_REPORT_EMAIL_TO in backend/fly.toml).
+export const SECURITY_EMAIL = 'security@safeshare.live';
 export const LEGAL_LAST_UPDATED = '17 December 2026';

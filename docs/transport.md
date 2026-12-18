@@ -27,9 +27,22 @@ A 12-second watchdog (`peerStatus.value === 'connecting' → 'relay'`) flips the
 - Both peers behind symmetric NATs and no TURN server in `RTC_CONFIG` (the project ships only a public STUN). About 8–15 % of consumer connections.
 - Corporate firewalls that block UDP entirely.
 - Mobile networks that drop UDP after idle.
-- The receiver disabled WebRTC (some hardened browser profiles).
+- The receiver or sender disabled WebRTC (some hardened browser profiles). Both room pages detect this (`utils/browserSupport.ts`), skip peer creation and say that only text works.
 
-In all these cases the relay path is used instead and the receiver shows the same UI — the only difference is the “Direct peer-to-peer” / “Server relay” label on the sender's progress card.
+In all these cases text goes over the relay path and the receiver shows the same UI — the only difference is the “Direct peer-to-peer” / “Server relay” label on the sender's progress card. **Files cannot be sent** (the relay is text-only), which is what a TURN server would fix.
+
+## Planned: TURN relay
+
+Not implemented; documented for a future change. TURN is a relay that WebRTC falls back to on its own when STUN can't open a direct path. It forwards the DTLS-encrypted data channel, so like the socket relay it only ever sees ciphertext (our cascade sits inside DTLS). It would make file transfers work on the networks above, and would be the basis for the deferred "relay only" mode (`iceTransportPolicy: 'relay'` hides each peer's IP from the other).
+
+Suggested design with **Cloudflare Realtime TURN** (Cloudflare already fronts the site and runs our STUN, so no new party learns users' IPs; pay-per-GB after a free allowance):
+
+1. Create a TURN key once (dashboard → Realtime → TURN Server). Store its id/secret as Fly secrets `TURN_KEY_ID` / `TURN_KEY_API_TOKEN` — never in the client.
+2. Backend: a rate-limited socket event or HTTP endpoint, only for sockets admitted to a room, that calls `POST https://rtc.live.cloudflare.com/v1/turn/keys/$TURN_KEY_ID/credentials/generate-ice-servers` with `Authorization: Bearer $TURN_KEY_API_TOKEN` and `{"ttl": <room lifetime, ≤ 6 h>}`, and returns the `iceServers` array. Short TTLs limit what a leaked credential is worth; gating on room admission stops strangers from burning our bandwidth.
+3. Client: `webrtc.ts` builds `RTCPeerConnection` with those `iceServers` instead of the static `RTC_CONFIG`, falling back to STUN-only if the request fails.
+4. No CSP change is needed (CSP doesn't govern ICE servers). Update `/privacy` (TURN sees IPs and traffic volume), `docs/security-model.md` known gap 6, and `TODOS.md`.
+
+Alternatives: self-hosted coturn with the shared-secret ("TURN REST API") credential scheme — no per-GB fees, but another server to run — or Twilio Network Traversal.
 
 ## WebRTC channel multiplex
 

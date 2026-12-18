@@ -206,6 +206,10 @@ PORT=3000
 CLIENT_URL=http://localhost:5173             # allowed browser origin(s), comma-separated; required in production
 TRUST_PROXY=false                            # set true behind a single reverse proxy to use the right-most X-Forwarded-For entry for per-IP caps
 CLIENT_IP_HEADER=                            # header carrying the real client IP set by the edge proxy (e.g. Fly-Client-IP); takes precedence
+SMTP_URL=                                    # secret; e.g. smtps://user:pass@smtp.example.com:465 — enables the hourly CSP-violation digest email
+SMTP_FROM=                                   # optional digest sender address (defaults to CSP_REPORT_EMAIL_TO)
+CSP_REPORT_EMAIL_TO=security@safeshare.live  # digest recipient
+CSP_REPORT_EMAIL_ENABLED=                    # set to false to stop digest emails (reports are still logged)
 ```
 
 ---
@@ -220,12 +224,12 @@ CLIENT_IP_HEADER=                            # header carrying the real client I
 - Mandatory multi-algorithm signing (Dilithium always, plus Falcon/MAYO/superDilithium/SPHINCS+/superSPHINCS by tier) bound to room + receiver keys; one fingerprint over all signing keys in the link or read out of band (numeric/alphanumeric, QR handoff).
 - Signature schemes removed from the encryption cascade (they signed with throwaway keys and added nothing there); HPKE (P-256) disabled as quantum-breakable.
 - Transport: per-receiver WebRTC data channels (text + files up to 100 MB) with an encrypted WebSocket relay fallback for text (≤ 1 MB).
-- Security headers: per-request nonce CSP, HSTS, origin allow-list; CI with audits, tests and pinned actions.
+- Security headers: per-request nonce CSP with violation reporting (hourly digest email), HSTS, origin allow-list; CI with audits, unit tests, a Playwright browser test and pinned actions.
 
 **Known limitations**
 - Anyone holding the full link can act as the receiver while the code is valid (short authentication string planned).
 - File size and timing are visible to the server (file name and type are encrypted).
-- WebRTC reveals peers' IP addresses; no TURN server (hard NATs fall back to the relay, text only).
+- WebRTC reveals peers' IP addresses; no TURN server yet (hard NATs fall back to the relay, text only — see [docs/transport.md](docs/transport.md#planned-turn-relay)).
 - No persistence (rooms are in-memory); both people must be online at once.
 
 ---

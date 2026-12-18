@@ -36,6 +36,7 @@ import FingerprintDisplay from '~/components/fingerprint/FingerprintDisplay';
 import { type EncryptionDuration, encryptionDurationEstimates, formatDurationMs } from '~/enums/encryptionDuration';
 import { formatBytes } from '~/constants/transportLimits';
 import { resolveSocketUrl } from '~/utils/transport/socketUrl';
+import { checkBrowserSupport, NO_WEBRTC_MESSAGE, unsupportedBrowserMessage } from '~/utils/browserSupport';
 import roomStyles from '~/styles/room.css?inline';
 import styles from './styles.css?inline';
 
@@ -65,6 +66,8 @@ export default component$(() => {
     // Digest of the public keys this tab last handed out; transfers must be bound to it.
     const keysDigest = useSignal<string>('');
     const linkProblem = useSignal<string>('');
+    const browserProblem = useSignal<string>('');
+    const webRtcMissing = useSignal(false);
     const receivedText = useSignal<string>('');
     const verificationStatus = useSignal<'verified' | ''>('');
     // Names of the signature algorithms that all verified the last transfer.
@@ -116,6 +119,12 @@ export default component$(() => {
 
     useVisibleTask$(({ track, cleanup }) => {
         track(() => roomId);
+        const support = checkBrowserSupport();
+        if (support.missing.length > 0) {
+            browserProblem.value = unsupportedBrowserMessage(support.missing);
+            return;
+        }
+        webRtcMissing.value = !support.webRtc;
         // Out-of-band trust anchor:
         //   * `fp=<value>` in the URL → compact mode, fingerprint travels with
         //     the link and is verified automatically.
@@ -522,10 +531,12 @@ export default component$(() => {
             frameQueue = frameQueue.then(work).catch((err) => console.error('[receive] frame handling failed', err));
         };
 
-        createReceiverPeer(socket, roomId, {
-            onJson: (raw) => enqueueFrame(() => handleEnvelope(raw)),
-            onBinary: (buffer) => enqueueFrame(() => handleBinary(buffer)),
-        });
+        if (support.webRtc) {
+            createReceiverPeer(socket, roomId, {
+                onJson: (raw) => enqueueFrame(() => handleEnvelope(raw)),
+                onBinary: (buffer) => enqueueFrame(() => handleBinary(buffer)),
+            });
+        }
 
         socket.on(
             SocketEventTypes.RequestPublicRequestKey,
@@ -678,6 +689,21 @@ export default component$(() => {
         'link-invalid': 'dot dot--danger',
     };
 
+    // Nothing else on the page can work, so don't show a connection that will never start.
+    if (browserProblem.value) {
+        return (
+            <div class="page">
+                <header class="page__header">
+                    <h1>Receive a secret</h1>
+                </header>
+                <section class="surface stack callout callout--warn" role="alert">
+                    <strong>This browser can't receive secrets.</strong>
+                    <span>{browserProblem.value}</span>
+                </section>
+            </div>
+        );
+    }
+
     return (
         <div class="page">
             <header class="page__header">
@@ -688,6 +714,12 @@ export default component$(() => {
                     <a href="/privacy/">Privacy policy</a>
                 </p>
             </header>
+
+            {webRtcMissing.value && (
+                <section class="surface callout callout--neutral" role="status">
+                    {NO_WEBRTC_MESSAGE}
+                </section>
+            )}
 
             <section class="surface card-row">
                 <div class="row">

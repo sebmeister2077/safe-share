@@ -79,6 +79,7 @@ import {
     formatBytes,
 } from '~/constants/transportLimits';
 import { resolveSocketUrl } from '~/utils/transport/socketUrl';
+import { checkBrowserSupport, NO_WEBRTC_MESSAGE, unsupportedBrowserMessage } from '~/utils/browserSupport';
 
 type PeerStatus = 'waiting' | 'connecting' | 'p2p-ready' | 'relay';
 type ShareMode = 'text' | 'file';
@@ -128,6 +129,8 @@ export default component$(() => {
     // upgrades the signatures from a self-signed rubber stamp to actual MITM
     // defence.
     const signerStore = useStore<{ keys: NoSerialize<SigningIdentity> | null }>({ keys: null });
+    const browserProblem = useSignal<string>('');
+    const webRtcMissing = useSignal(false);
     const authDuration = useSignal<EncryptionDuration>(EncryptionDuration.Fast);
     const identityBusy = useSignal<boolean>(false);
     // Bumped per identity rebuild so a slow keygen for an old selection can't
@@ -231,6 +234,12 @@ export default component$(() => {
 
     useVisibleTask$(({ track, cleanup }) => {
         track(() => roomId);
+        const support = checkBrowserSupport();
+        if (support.missing.length > 0) {
+            browserProblem.value = unsupportedBrowserMessage(support.missing);
+            return;
+        }
+        webRtcMissing.value = !support.webRtc;
         const session = loadOrCreateShareSession(roomId);
         shareCode.value = session.code;
         codeIssuedAt.value = session.codeIssuedAt;
@@ -270,6 +279,10 @@ export default component$(() => {
         cleanup(() => peers.forEach((peer) => peer.close()));
 
         socket.on(SocketEventTypes.UserConnected, function (receiverId: string) {
+            if (!support.webRtc) {
+                peerStatus.value = 'relay';
+                return;
+            }
             peerStatus.value = 'connecting';
             peers.get(receiverId)?.close();
             const peer = createSenderPeer(socket, roomId, receiverId, () => {
@@ -867,6 +880,21 @@ export default component$(() => {
               ? 'Alphanumeric verify code'
               : undefined;
 
+    // Nothing else on the page can work, so don't show a room that will never be created.
+    if (browserProblem.value) {
+        return (
+            <div class="page">
+                <header class="page__header">
+                    <h1>Share a secret</h1>
+                </header>
+                <section class="surface stack callout callout--warn" role="alert">
+                    <strong>This browser can't send secrets.</strong>
+                    <span>{browserProblem.value}</span>
+                </section>
+            </div>
+        );
+    }
+
     return (
         <div class="page">
             <header class="page__header">
@@ -877,6 +905,12 @@ export default component$(() => {
                     <a href="/privacy/">Privacy policy</a>
                 </p>
             </header>
+
+            {webRtcMissing.value && (
+                <section class="surface callout callout--neutral" role="status">
+                    {NO_WEBRTC_MESSAGE}
+                </section>
+            )}
 
             <section class="surface card-row">
                 <div class="row">

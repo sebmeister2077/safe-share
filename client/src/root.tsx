@@ -27,6 +27,12 @@ export default component$(() => {
                 <ServiceWorkerRegister nonce={nonce} />
             </head>
             <body lang="en">
+                <noscript>
+                    <p class="noscript-notice">
+                        safeshare encrypts and decrypts in your browser, so it needs JavaScript. Turn JavaScript on for this site to send or
+                        receive a secret.
+                    </p>
+                </noscript>
                 <RouterOutlet />
             </body>
         </QwikCityProvider>

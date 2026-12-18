@@ -1,7 +1,7 @@
 import { component$ } from '@builder.io/qwik';
 import { type DocumentHead } from '@builder.io/qwik-city';
 import LegalPage from '~/components/legal/LegalPage';
-import { CONTACT_EMAIL, REPO_URL } from '~/constants/links';
+import { CONTACT_EMAIL, REPO_URL, SECURITY_EMAIL } from '~/constants/links';
 
 export default component$(() => {
     const mail = `mailto:${CONTACT_EMAIL}`;
@@ -65,6 +65,13 @@ export default component$(() => {
                         STUN server for its public IP address, and the sender and receiver learn each other's IP addresses. If you don't want
                         the other person to see yours, use a VPN.
                     </li>
+                    <li>
+                        <strong>Security error reports.</strong> If your browser blocks something on our pages under our Content Security
+                        Policy (for example an injected script), it sends a short report to the relay server: the page address, what was
+                        blocked, and your browser's details. The server removes query strings, room ids and the full user agent, keeping only
+                        the browser's name. It uses your IP address in memory for at most an hour to limit how many reports one address can
+                        send. Once an hour, a summary without personal data is emailed to {SECURITY_EMAIL}.
+                    </li>
                 </ul>
             </section>
 
@@ -97,6 +104,9 @@ export default component$(() => {
                         <strong>Vercel</strong> and <strong>Cloudflare</strong> — host and deliver the website; Cloudflare also runs the STUN
                         server.
                     </li>
+                    <li>
+                        <strong>Our email provider</strong> — delivers the hourly security-report summary, which contains no personal data.
+                    </li>
                     <li>The other participant in your room, who sees your IP address on a peer-to-peer connection.</li>
                 </ul>
                 <p>
@@ -110,7 +120,8 @@ export default component$(() => {
             <section>
                 <h2>How long data is kept</h2>
                 <p>
-                    IP addresses and room data: in memory only, until you disconnect or the room closes. Server logs without personal data:
+                    IP addresses and room data: in memory only, until you disconnect or the room closes. IP addresses used to rate-limit
+                    security reports: in memory, for at most an hour. Server logs without personal data:
                     kept for a limited time by Fly.io. Website request logs: kept by Vercel and Cloudflare for short periods under their own
                     policies. Data in your browser: until you close the tab.
                 </p>
