@@ -2,7 +2,6 @@ import { defineConfig, type Plugin } from 'vite';
 import { qwikVite } from '@builder.io/qwik/optimizer';
 import { qwikCity } from '@builder.io/qwik-city/vite';
 import tsconfigPaths from 'vite-tsconfig-paths';
-import { vanillaExtractPlugin } from 'styled-vanilla-extract/vite';
 
 // Every @oqs/liboqs-js algorithm wrapper picks its WASM-factory `.min.js`
 // with a ternary inside `import(...)`:
@@ -41,7 +40,7 @@ const liboqsStaticImports = (): Plugin => ({
 
 export default defineConfig(() => {
     return {
-        plugins: [liboqsStaticImports(), qwikCity(), qwikVite({ disableFontPreload: true }), tsconfigPaths(), vanillaExtractPlugin()],
+        plugins: [liboqsStaticImports(), qwikCity(), qwikVite({ disableFontPreload: true }), tsconfigPaths()],
         build: {
             // Vite inlines small assets as data: URIs, but the CSP only allows `font-src 'self'`,
             // so fonts must always be emitted as files. Returning undefined keeps the default for everything else.

@@ -89,7 +89,7 @@ Existing suites: `receiverAuth.test.ts` (MAC), `payload.test.ts` (multi-signatur
 - **Backend deploy** — `.github/workflows/main_sfs-dev-api.yml` on push to `main` touching `backend/**`: build, test, `flyctl deploy` (app `sahe-file-share`, config `backend/fly.toml`, secret `FLY_API_TOKEN`). Fly polls `GET /health` and restarts a hung machine. Set `SMTP_URL` (and optionally `SMTP_FROM`) with `fly secrets set` to email CSP digests.
 - **Client deploy** — production is `https://safeshare.live`, deployed automatically by Vercel's git integration (confirmed by the owner; build settings live in the Vercel project). Responses reach users through Cloudflare, and the repo also keeps a Cloudflare Pages build (`adapters/cloudflare-pages`, `npm run deploy` → `wrangler pages deploy ./dist`). Keep security headers in the app (`routes/plugin@security-headers.ts`), not in host config. After a deploy, verify with `curl -I https://safeshare.live/`.
 - Protocol changes (socket payloads, wire envelope, MAC input) require deploying backend and client together.
-- Actions are pinned to commit SHAs (Dependabot updates them weekly).
+- Actions are pinned to commit SHAs. Dependabot version updates are disabled (no `.github/dependabot.yml`), so bump dependencies and action SHAs by hand: check `npm audit` in both packages and update the pinned SHAs periodically.
 
 ### CSP digest email
 
