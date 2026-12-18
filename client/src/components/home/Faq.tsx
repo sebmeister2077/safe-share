@@ -27,6 +27,10 @@ const items: { q: string; a: string }[] = [
                 a: "Partly. The server that relays your transfer can't read or forge it, but the encryption itself runs in JavaScript that safeshare.live sends to your browser on every visit. If this site or its hosting were compromised, it could serve code that leaks your secret before it is encrypted, and no fingerprint check would catch that. If that's a risk you can't accept, host your own copy: the code is open source (see \"Source code\" at the bottom of the page), and the repository explains how to run both the web app and the signalling server. Share links you create there point at your own instance.",
             },
     {
+        q: 'What if someone else sees the link?',
+        a: "An old link is useless: it admits new receivers for only 5 minutes, and nothing in it can decrypt a transfer, so even someone who recorded the traffic and finds the link later can't read it. Someone who opens it in time shows up in the room: both pages show how many people are present, and the sender is warned before sending if anyone beyond one receiver is there. Neither the server nor the network can swap in their own keys or alter the transfer without it being rejected. What it can't catch yet: an eavesdropper who joins before your receiver looks like your receiver, so make sure the person in the room is the one you expect, and if in doubt, send a fresh link through a better channel.",
+    },
+    {
         q: 'What if I want to share with myself across devices?',
         a: 'This is not really designed for that, but it should work if you open the same link on both devices at the same time. Just make sure to copy the link from one device to the other before opening it anywhere.',
     },

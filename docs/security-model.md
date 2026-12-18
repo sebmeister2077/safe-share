@@ -63,6 +63,14 @@ The receiver moves `code` and `#k` out of the address bar into `sessionStorage` 
 | Client IP (server) | In memory while the socket is connected (rate limits); never written to logs |
 | Client IP (CSP reports) | In memory until the next hourly digest (rate limit only); never logged or mailed |
 
+## What holds despite the gaps
+
+The gaps below are real, but none of them lets anyone read or alter a transfer unnoticed. Three properties hold regardless:
+
+1. **Recorded traffic stays sealed (harvest-now-decrypt-later).** Everything the server or the network can store (relay ciphertext, the WebRTC stream, public keys) is encrypted with the post-quantum KEM cascade to one-time receiver keys that are deleted after decrypting. The link carries no decryption key: the join code only admits, and `#k` only authenticates (HMAC). Someone who later obtains both the recording *and* the old link still has nothing to decrypt it with short of breaking every KEM in the cascade. A recording does reveal metadata: size, timing and IP addresses (gaps 2 and 4).
+2. **No silent man-in-the-middle by the server or the network.** Keys the server substitutes fail the `#k` MAC and are dropped, so the sender never encrypts to them; a forged, altered, signer-stripped or redirected payload fails the fingerprint/signature/room/recipient checks and the receiver rejects it on screen ("possible MITM"). This assumes the link reaches the receiver unaltered — whoever can *rewrite* the link in the chat can point the receiver at a room of their own; reading the fingerprint out of band (`fp-mode=numeric|alpha`) closes that. Malicious code served by a compromised web host is out of scope.
+3. **An intercepted link shows up in the room — and expires.** A link read from an exposed channel admits new receivers only while its code is valid (5 minutes) and the sender's tab is open; later it is useless. Anyone who uses it in time is a visible participant: both pages show the live participant count, and the sender must dismiss a warning before sending when 3+ people are in the room. Limit: an eavesdropper who joins *before* the intended receiver looks like the one expected receiver — that is gap 1, which the planned authentication string fixes.
+
 ## Known gaps
 
 Ordered by impact. None has a fix in progress; track in `TODOS.md`.
