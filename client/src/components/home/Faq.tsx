@@ -15,9 +15,17 @@ const items: { q: string; a: string }[] = [
         a: "Text sent through the server relay is limited to 1 MB; over a peer-to-peer link there is no relay limit. Files always go peer-to-peer and are capped at 100 MB. Everything runs in the browser, so large files use noticeable CPU and memory — stick to documents, secrets and small files.",
     },
     {
+        q: 'Why not just paste it into WhatsApp, Discord or Teams?',
+        a: "You can, but then the secret lives on: in both chat histories, on every linked device, in notification previews and often in cloud backups. Discord and Teams chats aren't even end-to-end encrypted, so the provider can read and keep them. safeshare adds: no account or app to install; nothing stored anywhere, since the secret only exists in the two open tabs, the room disappears when the sender closes theirs and the receiver's keys are deleted after decrypting; encryption with several post-quantum algorithms from different mathematical families plus several post-quantum signatures, so recorded traffic stays safe even against a future quantum computer; a link that is the only thing passing through your chat app and stops admitting new receivers after 5 minutes, so an old message is useless to whoever reads it later; a live count of receivers in the room before you press Send; and fully open-source code. The trade-off: both of you have to be online at the same time, and you still need a channel you trust to send the link.",
+    },
+    {
         q: 'What about security?',
         a: "The server only ever sees ciphertext. The payload is encrypted with a cascade of post-quantum key-encapsulation algorithms from different mathematical families (lattice and code-based), with all their secrets combined, so an attacker has to break every one of them. Every transfer is also signed by each of the sender's signature algorithms (Dilithium, Falcon and MAYO, optionally hash-based SPHINCS+), and the fingerprint in the link covers all of those keys — so a malicious server can't swap in its own keys or forge a transfer without breaking every signature scheme too. TLS being broken in the future doesn't help an attacker either: that's exactly the harvest-now-decrypt-later scenario this is built for. The realistic weak link is your device or browser, not the crypto.",
     },
+            {
+                q: 'Do I have to trust safeshare.live?',
+                a: "Partly. The server that relays your transfer can't read or forge it, but the encryption itself runs in JavaScript that safeshare.live sends to your browser on every visit. If this site or its hosting were compromised, it could serve code that leaks your secret before it is encrypted, and no fingerprint check would catch that. If that's a risk you can't accept, host your own copy: the code is open source (see \"Source code\" at the bottom of the page), and the repository explains how to run both the web app and the signalling server. Share links you create there point at your own instance.",
+            },
     {
         q: 'What if I want to share with myself across devices?',
         a: 'This is not really designed for that, but it should work if you open the same link on both devices at the same time. Just make sure to copy the link from one device to the other before opening it anywhere.',
