@@ -37,7 +37,7 @@
 ## Reliability & ops
 -✅ fix rate limintting & abuse control. The relay is currently vulnerable to a simple DoS: an attacker can open many rooms and never close them, which will eventually exhaust the server's memory. We need a more robust rate-limiting and abuse-control strategy.
 
--Observability without leaking content. Server-side metrics for room counts, transport (P2P vs relay), handshake failures, alg self-test fails — never payload bytes.
+-Observability without leaking content. Hourly totals for connections, rooms, joins and sends (tier, text/file, p2p/relay, cancelled) go to PostHog (docs/development.md#usage-analytics). Still missing: handshake failures, alg self-test fails — never payload bytes.
 
 
 -E2E + property tests for the cascade: round-trip fuzzing, signature tamper detection, downgrade-attack tests (attacker swaps algorithm list mid-handshake).

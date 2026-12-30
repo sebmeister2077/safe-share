@@ -1,19 +1,23 @@
 import { component$ } from '@builder.io/qwik';
 import { type DocumentHead } from '@builder.io/qwik-city';
 import LegalPage from '~/components/legal/LegalPage';
-import { CONTACT_EMAIL, REPO_URL, SECURITY_EMAIL } from '~/constants/links';
+import { CONTACT_EMAIL, PRIVACY_LAST_UPDATED, REPO_URL, SECURITY_EMAIL } from '~/constants/links';
 
 export default component$(() => {
     const mail = `mailto:${CONTACT_EMAIL}`;
     return (
-        <LegalPage title="Privacy policy">
+        <LegalPage title="Privacy policy" lastUpdated={PRIVACY_LAST_UPDATED}>
             <section>
                 <h2>Summary</h2>
                 <ul>
                     <li>
                         What you send is encrypted in your browser. We can't read it, and we don't store it after it has been delivered.
                     </li>
-                    <li>No accounts, no cookies, no analytics, no advertising, no tracking.</li>
+                    <li>No accounts, no cookies, no advertising, no tracking of visitors.</li>
+                    <li>
+                        We count how often the service is used (for example, how many transfers were started per hour). These are totals only,
+                        with nothing about who you are or what you send.
+                    </li>
                     <li>
                         The relay server sees your IP address while you are connected. It keeps it in memory only, for rate limiting, and never
                         writes it to logs.
@@ -72,6 +76,15 @@ export default component$(() => {
                         the browser's name. It uses your IP address in memory for at most an hour to limit how many reports one address can
                         send. Once an hour, a summary without personal data is emailed to {SECURITY_EMAIL}.
                     </li>
+                    <li>
+                        <strong>Usage totals.</strong> To see how much the service is used, the relay server counts connections, rooms created,
+                        receivers who joined or were refused, and transfers started, completed or cancelled. For transfers it also counts the
+                        encryption level, whether text or a file was sent, and whether it went directly or through the relay; the sender's
+                        browser tells the relay server these. Once an hour the server sends only these totals to PostHog, an analytics
+                        provider. They contain no IP addresses, room or connection ids, content, file names or sizes, or browser details, and
+                        don't identify any person or transfer. No analytics code runs in your browser, and your browser never contacts
+                        PostHog.
+                    </li>
                 </ul>
             </section>
 
@@ -89,8 +102,8 @@ export default component$(() => {
                 <h2>Legal basis</h2>
                 <p>
                     We process the data above on the basis of our legitimate interest (Art. 6(1)(f) GDPR) in delivering the transfer you
-                    asked for and keeping the service secure and available. We never use it for profiling, marketing or automated
-                    decision-making.
+                    asked for, keeping the service secure and available, and counting how much it is used. We never use it for profiling,
+                    marketing or automated decision-making.
                 </p>
             </section>
 
@@ -106,6 +119,9 @@ export default component$(() => {
                     </li>
                     <li>
                         <strong>Our email provider</strong> — delivers the hourly security-report summary, which contains no personal data.
+                    </li>
+                    <li>
+                        <strong>PostHog</strong> — stores the hourly usage totals, which contain no personal data.
                     </li>
                     <li>The other participant in your room, who sees your IP address on a peer-to-peer connection.</li>
                 </ul>
@@ -123,7 +139,8 @@ export default component$(() => {
                     IP addresses and room data: in memory only, until you disconnect or the room closes. IP addresses used to rate-limit
                     security reports: in memory, for at most an hour. Server logs without personal data:
                     kept for a limited time by Fly.io. Website request logs: kept by Vercel and Cloudflare for short periods under their own
-                    policies. Data in your browser: until you close the tab.
+                    policies. Usage totals, which are not about any person: kept by PostHog with no fixed end date. Data in your browser: until
+                    you close the tab.
                 </p>
             </section>
 
@@ -161,7 +178,8 @@ export const head: DocumentHead = {
     meta: [
         {
             name: 'description',
-            content: 'What safeshare processes: no accounts, no cookies, no analytics. Encrypted content only, IP addresses in memory only.',
+            content:
+                'What safeshare processes: no accounts, no cookies, no visitor tracking. Encrypted content only, IP addresses in memory only.',
         },
     ],
 };

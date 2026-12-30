@@ -11,6 +11,7 @@ export enum SocketEventTypes {
     RequestPublicRequestKey = 'request-public-request-key',
     SendPublicRequestKey = 'send-public-request-key',
     SendStarted = 'send-started',
+    SendCompleted = 'send-completed',
     SendAborted = 'send-aborted',
     KeygenProgress = 'keygen-progress',
     WebRtcOffer = 'webrtc-offer',

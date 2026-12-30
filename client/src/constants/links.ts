@@ -9,4 +9,5 @@ export const REPORT_VULNERABILITY_URL = `${REPO_URL}/security/advisories/new`;
 export const CONTACT_EMAIL = 'privacy@safeshare.live';
 // Vulnerability reports and the backend's hourly CSP-violation digest (CSP_REPORT_EMAIL_TO in backend/fly.toml).
 export const SECURITY_EMAIL = 'security@safeshare.live';
-export const LEGAL_LAST_UPDATED = '17 December 2026';
+export const PRIVACY_LAST_UPDATED = '31 December 2026';
+export const TERMS_LAST_UPDATED = '17 December 2026';

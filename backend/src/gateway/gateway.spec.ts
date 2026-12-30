@@ -1,3 +1,4 @@
+import { AnalyticsService } from 'src/analytics/analytics.service';
 import { SocketEventTypes } from 'src/enums/SocketEventTypes';
 import { AbuseControlService } from './abuse-control.service';
 import { RoomGateway, ROOM_CODE_TTL_MS } from './gateway';
@@ -27,7 +28,13 @@ function createHarness() {
         noteRoomCreated: () => undefined,
         noteRoomDestroyed: () => undefined,
     } as unknown as AbuseControlService;
-    const gateway = new RoomGateway(abuse);
+    const counted: string[] = [];
+    const analytics = {
+        count: (event: string) => counted.push(event),
+        countSendStarted: (sent: object) => counted.push(`started:${JSON.stringify(sent)}`),
+        countSendCompleted: (sent: object) => counted.push(`completed:${JSON.stringify(sent)}`),
+    } as unknown as AnalyticsService;
+    const gateway = new RoomGateway(abuse, analytics);
     gateway.server = server;
 
     const connect = (id: string) => {
@@ -44,7 +51,7 @@ function createHarness() {
         return socket;
     };
     const inChannel = (room: string, id: string) => channels.get(room)?.has(id) ?? false;
-    return { gateway, emitted, connect, inChannel, sockets };
+    return { gateway, emitted, connect, inChannel, sockets, counted };
 }
 
 const CODE = 'a'.repeat(21);
@@ -126,5 +133,34 @@ describe('RoomGateway access control', () => {
 
         expect(() => gateway.onSendRoom('forged', receiver)).toThrow('Unauthorized');
         expect(() => gateway.onRequestPublicRequestKey([], 'nonce', receiver)).toThrow('Unauthorized');
+    });
+
+    it('counts rooms, joins and sends once each, and nothing for refused events', () => {
+        const { gateway, connect, counted, emitted } = createHarness();
+        const sender = connect('sender');
+        const receiver = connect('receiver');
+        gateway.onCreateRoom('room-1', false, sender);
+        gateway.onCreateRoom('room-1', false, sender);
+        gateway.onCreateCode('room-1', CODE, undefined as unknown as number, sender);
+        gateway.onJoinRoom('room-1', CODE, receiver);
+        gateway.onJoinRoom('room-1', CODE, receiver);
+        gateway.onJoinRoom('room-1', 'b'.repeat(21), connect('intruder'));
+        gateway.onSendStarted(2, 1000, 'file', sender);
+        expect(emitted[emitted.length - 1].payload).not.toHaveProperty('content');
+        const relayedBefore = emitted.length;
+        gateway.onSendCompleted('file', 'p2p', sender);
+        expect(emitted).toHaveLength(relayedBefore);
+        gateway.onSendAborted(sender);
+        expect(() => gateway.onSendStarted(2, 1000, 'file', receiver)).toThrow('Unauthorized');
+        expect(() => gateway.onSendCompleted('file', 'p2p', receiver)).toThrow('Unauthorized');
+
+        expect(counted).toEqual([
+            'rooms_created',
+            'receivers_joined',
+            'joins_rejected',
+            'started:{"encryption":2,"content":"file"}',
+            'completed:{"content":"file","route":"p2p"}',
+            'sends_cancelled',
+        ]);
     });
 });

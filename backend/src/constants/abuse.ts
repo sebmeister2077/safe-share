@@ -42,6 +42,7 @@ const EVENT_LIMITS: Record<string, RateLimitConfig> = {
     'create-room-code': { capacity: 10, refillPerSec: 0.5 },
     'send-room': { capacity: 6, refillPerSec: 1 },
     'send-started': { capacity: 5, refillPerSec: 0.5 },
+    'send-completed': { capacity: 5, refillPerSec: 0.5 },
     'send-aborted': { capacity: 5, refillPerSec: 0.5 },
     'request-public-request-key': { capacity: 3, refillPerSec: 0.2 },
     'send-public-request-key': { capacity: 3, refillPerSec: 0.2 },

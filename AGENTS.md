@@ -15,11 +15,13 @@ backend/                     NestJS 11 + Socket.IO 4 signalling/relay server (in
   src/csp-report/            POST /csp-report: sanitizes CSP violation reports (no query/room ids/IPs), rate-limits per IP,
                              hourly digest by SMTP (SMTP_URL secret) to CSP_REPORT_EMAIL_TO, else logged
   src/common/client-ip.ts    resolveClientIp — shared by the gateway and HTTP endpoints
+  src/analytics/             hourly anonymous usage totals to PostHog (server-side only; off without POSTHOG_PROJECT_TOKEN);
+                             scripts/posthog-dashboard.mjs creates the PostHog charts (run by hand)
   src/gateway/gateway.ts     ALL socket events: rooms, join codes, key handshake relay, WebRTC signalling, relay
   src/gateway/abuse-control.service.ts   per-IP / per-event rate limits, room caps, client-IP resolution
-  src/constants/             abuse.ts (limits), origins.ts (CLIENT_URL allow-list), cspReport.ts (report caps), transportLimits.ts, time.ts
+  src/constants/             abuse.ts (limits), origins.ts (CLIENT_URL allow-list), cspReport.ts (report caps), analytics.ts (allowed totals), transportLimits.ts, time.ts
   src/enums/SocketEventTypes.ts          event names — MUST mirror client/src/enums/SocketEventTypes.ts
-  fly.toml                   Fly.io deploy config (env: CLIENT_URL, CLIENT_IP_HEADER, CSP_REPORT_EMAIL_TO; /health check)
+  fly.toml                   Fly.io deploy config (env: CLIENT_URL, CLIENT_IP_HEADER, CSP_REPORT_EMAIL_TO, POSTHOG_HOST; /health check)
 client/                      Qwik + Qwik City (SSR) + Vite + Tailwind
   src/routes/share/[roomId]/index.tsx     sender page (room setup, key request, encrypt, send)
   src/routes/receive/[roomId]/index.tsx   receiver page (link parsing, keygen, verify, decrypt)
@@ -28,7 +30,7 @@ client/                      Qwik + Qwik City (SSR) + Vite + Tailwind
   src/styles/room.css        styles shared by the share and receive pages
   src/components/layout/     header, footer, logo; src/constants/links.ts holds the public repo/docs URLs and CONTACT_EMAIL
   src/routes/privacy/, terms/ GDPR privacy policy and terms of use (src/components/legal/LegalPage.tsx) — keep in sync
-                             with what the app processes and which providers it uses (Fly.io, Vercel, Cloudflare + its STUN)
+                             with what the app processes and which providers it uses (Fly.io, Vercel, Cloudflare + its STUN, PostHog)
   src/utils/encryption/      encryptData / decryptData (KEM cascade), kemCombiner (HKDF), prepareKeyGens,
                              signatures (detached sign/verify for every signature scheme),
                              handlePrepareEncription (sender key request), receiverAuth (link secret + MAC),
@@ -82,7 +84,7 @@ Full detail: [docs/text-flow.md](docs/text-flow.md), [docs/file-flow.md](docs/fi
 
 These were established by a security audit; each has a test or was verified end-to-end. If a change must touch one, say so explicitly and update the tests and [docs/security-model.md](docs/security-model.md).
 
-1. **Never trust a client-supplied `roomId` on the server.** Relay handlers resolve the caller's own room and role via `requireSenderRoom` / `requireReceiverRoom` and emit only there. Sender-only: `SendRoom`, `RequestPublicRequestKey`, `SendStarted`, `SendAborted`, `WebRtcOffer`. Receiver-only: `SendPublicRequestKey`, `KeygenProgress`, `WebRtcAnswer`. (`gateway.spec.ts`)
+1. **Never trust a client-supplied `roomId` on the server.** Relay handlers resolve the caller's own room and role via `requireSenderRoom` / `requireReceiverRoom` and emit only there. Sender-only: `SendRoom`, `RequestPublicRequestKey`, `SendStarted`, `SendCompleted`, `SendAborted`, `WebRtcOffer`. Receiver-only: `SendPublicRequestKey`, `KeygenProgress`, `WebRtcAnswer`. (`gateway.spec.ts`)
 2. **Join requires a valid code.** Unadmitted sockets never enter the socket.io room channel; early receivers are parked in `pendingJoins`. (`gateway.spec.ts`)
 3. **Receiver keys must be MAC-authenticated** with the link's `#k` secret before the sender encrypts to them; the secret must stay in the URL fragment / `sessionStorage` and never be sent to the server. (`receiverAuth.test.ts`)
 4. **Every transfer is signed; there is no unsigned mode.** Every key in the sender's identity signs, the fingerprint covers the whole signer set, and the receiver requires all signatures (and Dilithium among them). Receivers reject unsigned payloads (`downgrade`), stripped/swapped signers (`fingerprint-mismatch`), any bad signature (`signature-invalid`), payloads for another room (`wrong-room`) or another receiver's keys (`wrong-recipient`), and links without `fp`/`fp-mode`. (`payload.test.ts`)
@@ -91,6 +93,7 @@ These were established by a security audit; each has a test or was verified end-
 7. **Origins and client IPs:** backend accepts browser origins only from `CLIENT_URL` (HTTP CORS *and* WebSocket `allowRequest`); per-IP limits use `CLIENT_IP_HEADER` (`Fly-Client-IP` in prod) or the right-most `X-Forwarded-For` hop — never the left-most. (`abuse-control.service.spec.ts`)
 8. **Never log secrets, raw room ids or client IPs** (room ids are join credentials; use `logId()` in the gateway; IPs are personal data and stay in memory for rate limits only). Never log plaintext, keys, codes or the link secret. CSP violation reports pass through `parseCspReports`, which drops query strings, room ids, foreign URL paths, script samples and IPs before anything is logged or mailed. (`abuse-control.service.spec.ts`, `csp-report.spec.ts`)
 9. **Private keys never leave the receiver** and are discarded after a successful decrypt; each Send requests fresh keys.
+10. **Analytics are server-side totals only.** `AnalyticsService` accepts fixed event names, and client-reported values only pick a whitelisted label (encryption tier, text/file, p2p/relay); never ids, IPs, sizes or client-supplied strings. No analytics code, cookies or PostHog origin in the client. New totals go in `constants/analytics.ts` **and** `/privacy`. (`analytics.spec.ts`)
 
 ## Conventions
 
@@ -105,7 +108,7 @@ These were established by a security audit; each has a test or was verified end-
 
 ## Deployment
 
-- **Backend:** Fly.io app `sahe-file-share` (`https://sahe-file-share.fly.dev`), deployed by `.github/workflows/main_sfs-dev-api.yml` on pushes to `main` touching `backend/**`. Env in `backend/fly.toml`: `NODE_ENV=production`, `CLIENT_URL=https://safeshare.live`, `CLIENT_IP_HEADER=Fly-Client-IP`, `CSP_REPORT_EMAIL_TO=security@safeshare.live`; secrets `SMTP_URL` (and optional `SMTP_FROM`) enable the CSP digest email — without them, or with `CSP_REPORT_EMAIL_ENABLED=false`, the digest is only logged (free Cloudflare SMTP setup: `docs/development.md#csp-digest-email`). Fly restarts the machine when `GET /health` fails. In production an unset `CLIENT_URL` rejects all browser origins. **Fly secrets override `fly.toml` `[env]`:** a stale `CLIENT_URL` secret once made production reject `https://safeshare.live` (socket.io answers `{"code":4,"message":"Forbidden"}`, which the browser reports as a missing `Access-Control-Allow-Origin`). The backend logs `Allowed browser origins: …` at startup; check `fly logs` / `fly secrets list` first.
+- **Backend:** Fly.io app `sahe-file-share` (`https://sahe-file-share.fly.dev`), deployed by `.github/workflows/main_sfs-dev-api.yml` on pushes to `main` touching `backend/**`. Env in `backend/fly.toml`: `NODE_ENV=production`, `CLIENT_URL=https://safeshare.live`, `CLIENT_IP_HEADER=Fly-Client-IP`, `CSP_REPORT_EMAIL_TO=security@safeshare.live`; secrets `SMTP_URL` (and optional `SMTP_FROM`) enable the CSP digest email — without them, or with `CSP_REPORT_EMAIL_ENABLED=false`, the digest is only logged (free Cloudflare SMTP setup: `docs/development.md#csp-digest-email`). `POSTHOG_HOST` (EU) plus the secret `POSTHOG_PROJECT_TOKEN` enable the hourly usage totals; the PostHog project is shared with another app, so keep the `safeshare_` event prefix (`docs/development.md#usage-analytics`). Fly restarts the machine when `GET /health` fails. In production an unset `CLIENT_URL` rejects all browser origins. **Fly secrets override `fly.toml` `[env]`:** a stale `CLIENT_URL` secret once made production reject `https://safeshare.live` (socket.io answers `{"code":4,"message":"Forbidden"}`, which the browser reports as a missing `Access-Control-Allow-Origin`). The backend logs `Allowed browser origins: …` at startup; check `fly logs` / `fly secrets list` first.
 - **Client:** production domain `https://safeshare.live`, server-rendered. The owner confirms deploys are automated via **Vercel** (git integration; its build settings live in the Vercel project, not in this repo). Responses still arrive through Cloudflare (`Server: cloudflare`, no `x-vercel-id`), and `client/package.json` also carries a Cloudflare Pages build (`adapters/cloudflare-pages`, `npm run deploy` → `wrangler pages deploy`; the Vercel Edge adapter was removed in commit `3d99b0d`). Consequences: don't rely on `vercel.json` / `public/_headers` for SSR responses — security headers for HTML come from `routes/plugin@security-headers.ts`; after adding static files outside the `public/` root (e.g. `.well-known/`), check they are served live. Ask the owner before changing build/deploy config.
 - **CI:** `.github/workflows/ci.yml` runs audit, type-check, lint, tests and build for both packages, plus a Playwright `e2e` job (share → receive text transfer on the preview build, fails on CSP violations), on PRs and `main`. Actions are pinned to commit SHAs; Dependabot is disabled (no `.github/dependabot.yml`), so npm deps and action SHAs are bumped by hand.
 

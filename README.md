@@ -210,6 +210,8 @@ SMTP_URL=                                    # secret; e.g. smtps://user:pass@sm
 SMTP_FROM=                                   # optional digest sender address (defaults to CSP_REPORT_EMAIL_TO)
 CSP_REPORT_EMAIL_TO=security@safeshare.live  # digest recipient
 CSP_REPORT_EMAIL_ENABLED=                    # set to false to stop digest emails (reports are still logged)
+POSTHOG_PROJECT_TOKEN=                       # phc_… project token; enables hourly anonymous usage totals (unset = no analytics)
+POSTHOG_HOST=https://eu.i.posthog.com        # PostHog region; https://us.i.posthog.com for US projects
 ```
 
 ---

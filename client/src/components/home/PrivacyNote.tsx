@@ -40,7 +40,7 @@ export default component$(() => {
                 <p class="mt-6 border-t border-line pt-4 text-sm text-fg-muted">
                     Caveat: like any website, our hosting providers and the relay server see your IP address while you're connected (the
                     relay keeps it in memory only, for rate limiting). Peer-to-peer links also show the sender's and receiver's IP addresses
-                    to each other. No cookies, no analytics.{' '}
+                    to each other. No cookies and no visitor tracking; we only count anonymous usage totals.{' '}
                     <a href="/privacy/" class="text-accent-text underline underline-offset-2">
                         Read the privacy policy
                     </a>

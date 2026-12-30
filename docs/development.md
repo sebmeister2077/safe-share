@@ -35,6 +35,8 @@ cd ..\client; npm ci
 | `SMTP_FROM` | `safeshare <reports@safeshare.live>` | Optional sender address for the digest; defaults to `CSP_REPORT_EMAIL_TO`. |
 | `CSP_REPORT_EMAIL_TO` | `security@safeshare.live` | Digest recipient (default `security@safeshare.live`). |
 | `CSP_REPORT_EMAIL_ENABLED` | `false` | `false` turns the digest email off (reports are still accepted and the digest is logged). Any other value or unset ⇒ email is sent when `SMTP_URL` is set. |
+| `POSTHOG_PROJECT_TOKEN` | `phc_…` | Enables the hourly usage totals (see [Usage analytics](#usage-analytics)). Unset ⇒ nothing is counted or sent. Only project tokens are accepted, never a personal `phx_` key. |
+| `POSTHOG_HOST` | `https://eu.i.posthog.com` | PostHog ingestion host; must match the project's region (`https://us.i.posthog.com` for US). Default EU. |
 
 ## Running locally
 
@@ -81,7 +83,7 @@ CSP reporting: pages report violations to `<PUBLIC_API_URL>/csp-report` (`report
 | Lint | `npx eslint "src/**/*.ts*"` — warnings are pre-existing; errors must be 0. `npm run lint` always exits 0, don't rely on it | `npm run lint` (applies fixes) |
 | Audit | `npm audit --omit=dev --audit-level=high` | same |
 
-Existing suites: `receiverAuth.test.ts` (MAC), `payload.test.ts` (multi-signature wire format incl. signer stripping, context binding, file metadata), `securityHeaders.test.ts` (CSP); `gateway.spec.ts` (join codes, room/role scoping, reconnect re-announce), `abuse-control.service.spec.ts` (client IP). Dilithium, Falcon and MAYO keygen/signing run in Vitest, so prefer real signatures over mocks (SPHINCS+ also works but takes ~5 s per signature).
+Existing suites: `receiverAuth.test.ts` (MAC), `payload.test.ts` (multi-signature wire format incl. signer stripping, context binding, file metadata), `securityHeaders.test.ts` (CSP); `gateway.spec.ts` (join codes, room/role scoping, reconnect re-announce), `abuse-control.service.spec.ts` (client IP), `analytics.spec.ts` (totals contain only fixed fields, retry). Dilithium, Falcon and MAYO keygen/signing run in Vitest, so prefer real signatures over mocks (SPHINCS+ also works but takes ~5 s per signature).
 
 ## CI and deployment
 
@@ -106,6 +108,45 @@ Free setup with Cloudflare Email Service (the domain's DNS is already on Cloudfl
 5. Check `fly logs`: no "SMTP_URL not set" line at startup; after a report, an hourly `[safeshare] N CSP violation report(s)` line marks a sent digest.
 
 Pause emails at any time with `fly secrets set CSP_REPORT_EMAIL_ENABLED=false` (reports keep being accepted and logged); `fly secrets unset CSP_REPORT_EMAIL_ENABLED` turns them back on.
+
+### Usage analytics
+
+The backend counts room and send activity and sends hourly totals to PostHog (`backend/src/analytics/`). No analytics script, cookie or CSP origin is added to the browser. Peer-to-peer sends never reach the server, so the sender's page reports two fixed labels over the existing socket: `content` (`text`/`file`, in `SendStarted` and `SendCompleted`) and `route` (`p2p`/`relay`, in `SendCompleted`).
+
+| Event | Counts | Caveat |
+| --- | --- | --- |
+| `safeshare_connections` | Sockets opened | Reloads and reconnects count again; a normal transfer has two |
+| `safeshare_rooms_created` | Rooms created | A sender reload creates the room again |
+| `safeshare_receivers_joined` | Receivers admitted with a valid code | |
+| `safeshare_joins_rejected` | Expired or invalid links | |
+| `safeshare_sends_started` | Clicks on Send that began a transfer, by `encryption` (`fast`, `medium`, `high`) and `content` (`text`, `file`) | Includes sends that later fail or are cancelled |
+| `safeshare_sends_completed` | Sends the sender's browser finished, by `content` and `route` (`p2p`, `relay`; files are always `p2p`) | Means "sent", not "decrypted by the receiver" |
+| `safeshare_sends_cancelled` | Sends the sender aborted | Failed sends ≈ started − completed − cancelled |
+
+An unrecognised label value is counted as `unknown` (e.g. a tab still running an older client).
+
+Each event is one total for the hour, so **chart the sum of the `count` property**, not the number of events or unique users: *Insights → Trends → event → Property value (sum) → `count`*, with a breakdown by `encryption`, `content` or `route`.
+
+Setup (the PostHog project can be shared with other apps: every event has the `safeshare_` prefix and `app: "safeshare"`):
+
+1. Deploy the client first, so `/privacy` describes the totals before any are sent.
+2. Copy the project token (`phc_…`) from PostHog *Settings → Project*, and check that `POSTHOG_HOST` in `fly.toml` matches the project's region.
+3. `fly secrets set POSTHOG_PROJECT_TOKEN="phc_..."` (restarts the machine). `fly logs` then shows `[Analytics] Sending hourly totals to …`. The first totals arrive after an hour, or at the next restart.
+
+A well-formed token from the wrong project or region is still answered with `200`, so if nothing shows up, check those first. Totals are kept in memory and retried while PostHog is unreachable; a crash loses at most the current hour plus anything still queued. `fly secrets unset POSTHOG_PROJECT_TOKEN` turns analytics off.
+
+**Dashboard.** `backend/scripts/posthog-dashboard.mjs` creates a "safeshare usage" dashboard with a chart for every total above: texts vs files, peer-to-peer vs relay, encryption levels, send outcomes and success rate, rooms/joins/sends, connections, rejected joins. Running it again updates the charts it finds by name on that dashboard and never touches other dashboards. It needs a personal API key (*Settings → Personal API keys*) with only **Dashboard** and **Insight** read/write access; delete the key afterwards.
+
+```powershell
+cd backend
+$env:POSTHOG_PERSONAL_API_KEY = Read-Host 'phx key'   # keeps the key out of the shell history
+$env:POSTHOG_PROJECT_ID = '<number in your PostHog URL>'
+# US projects only: $env:POSTHOG_APP_HOST = 'https://us.posthog.com'
+node scripts/posthog-dashboard.mjs
+Remove-Item Env:POSTHOG_PERSONAL_API_KEY
+```
+
+To count something new, add it to `backend/src/constants/analytics.ts`, add a chart to `backend/scripts/posthog-dashboard.mjs` and update `/privacy`. Never pass ids, IPs, sizes or client-supplied strings to `AnalyticsService`.
 
 ## Common tasks
 

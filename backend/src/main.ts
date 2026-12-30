@@ -20,6 +20,8 @@ async function bootstrap() {
     app.enableCors({
         origin: (origin, cb) => cb(null, isOriginAllowed(origin)),
     });
+    // Lets the last analytics totals go out when a deploy stops the process.
+    app.enableShutdownHooks();
     // Platform secrets can silently override fly.toml [env]; this makes the effective list visible in the logs.
     new Logger('Bootstrap').log(
         `Allowed browser origins: ${ALLOWED_ORIGINS === '*' ? '* (any, non-production)' : ALLOWED_ORIGINS.join(', ') || 'none'}`,

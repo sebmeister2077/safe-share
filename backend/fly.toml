@@ -20,6 +20,9 @@ primary_region = 'fra'
   #   fly secrets set SMTP_URL="smtps://api_token:<token>@smtp.mx.cloudflare.net:465" SMTP_FROM="reports@safeshare.live"
   # Without it, or with CSP_REPORT_EMAIL_ENABLED = "false", the digest is only written to the logs.
   CSP_REPORT_EMAIL_TO = "security@safeshare.live"
+  # Hourly anonymous usage totals go to this PostHog region (US projects: https://us.i.posthog.com).
+  # Off until the project token is set: fly secrets set POSTHOG_PROJECT_TOKEN="phc_..."
+  POSTHOG_HOST = "https://us.i.posthog.com"
 
 [http_service]
   internal_port = 3000

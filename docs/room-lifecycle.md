@@ -45,7 +45,8 @@ There is no persistence. Restart the server and every room is gone — appropria
 
 ### Payload
 
-- `SendStarted { encryptionDuration, estimatedMs }` — sender → receivers, syncs the timer card.
+- `SendStarted { encryptionDuration, estimatedMs, content }` — sender → receivers, syncs the timer card. `content` (`text`/`file`) is only counted for usage totals and is not relayed.
+- `SendCompleted { content, route }` — sender → server only, after a successful send; `route` is `p2p` or `relay`. Counted for [usage totals](development.md#usage-analytics), never relayed.
 - `SendRoom { data: string }` — relay fallback, sender-only. **Capped at 3 MB on the wire**, server-enforced (see [size-limits.md](size-limits.md)).
 
 ### Status broadcast
@@ -95,7 +96,7 @@ No other handler size-checks because no other handler relays a user-controlled p
 
 ## Authorization
 
-Relay handlers never trust a client-supplied room id. `requireSenderRoom(client)` / `requireReceiverRoom(client)` resolve the caller's own room and role, and every emit targets that room (or its sender) — so a member of one room cannot inject events into another, and receivers cannot send sender-only events (`SendRoom`, `RequestPublicRequestKey`, `SendStarted`, `SendAborted`, `WebRtcOffer`). Membership itself is gated by the join code in the share URL. Room ids are logged only as a truncated SHA-256 hash.
+Relay handlers never trust a client-supplied room id. `requireSenderRoom(client)` / `requireReceiverRoom(client)` resolve the caller's own room and role, and every emit targets that room (or its sender) — so a member of one room cannot inject events into another, and receivers cannot send sender-only events (`SendRoom`, `RequestPublicRequestKey`, `SendStarted`, `SendCompleted`, `SendAborted`, `WebRtcOffer`). Membership itself is gated by the join code in the share URL. Room ids are logged only as a truncated SHA-256 hash.
 
 Browser origins are restricted to `CLIENT_URL` (comma-separated) for both HTTP CORS and WebSocket upgrades (`allowRequest`). If `CLIENT_URL` is unset, any origin is allowed outside production and none in production.
 
@@ -121,7 +122,7 @@ The relay is a small, stateful in-memory service, so the threat model is *resour
 Each event has its own bucket keyed by `socket.id|event`. Buckets are shaped to the legitimate traffic of that event:
 
 - `CreateRoom`: small burst, slow refill — a real user creates one room and rarely retries.
-- `CreateRoomCode`, `RequestPublicRequestKey`, `SendPublicRequestKey`, `SendRoom`, `SendStarted`, `WebRtcOffer`/`WebRtcAnswer`: small bursts (3–10), slow refill (0.2–1/s).
+- `CreateRoomCode`, `RequestPublicRequestKey`, `SendPublicRequestKey`, `SendRoom`, `SendStarted`, `SendCompleted`, `WebRtcOffer`/`WebRtcAnswer`: small bursts (3–10), slow refill (0.2–1/s).
 - `KeygenProgress`, `WebRtcIceCandidate`: chatty by design — capacity 200, refill 50/s.
 
 Throttled events are dropped silently with a server-side warn log; only the relay path (`SendRoom`) escalates to a `429 Too Many Requests` exception so a tampered client can't just retry the same big payload silently.

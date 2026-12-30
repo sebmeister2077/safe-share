@@ -1,12 +1,12 @@
 import { component$ } from '@builder.io/qwik';
 import { type DocumentHead } from '@builder.io/qwik-city';
 import LegalPage from '~/components/legal/LegalPage';
-import { CONTACT_EMAIL, REPORT_VULNERABILITY_URL } from '~/constants/links';
+import { CONTACT_EMAIL, REPORT_VULNERABILITY_URL, TERMS_LAST_UPDATED } from '~/constants/links';
 
 export default component$(() => {
     const mail = `mailto:${CONTACT_EMAIL}`;
     return (
-        <LegalPage title="Terms of use">
+        <LegalPage title="Terms of use" lastUpdated={TERMS_LAST_UPDATED}>
             <section>
                 <h2>The service</h2>
                 <p>

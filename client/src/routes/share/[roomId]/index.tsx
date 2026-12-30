@@ -476,7 +476,14 @@ export default component$(() => {
             roomId,
             encryptionDuration,
             estimatedMs: transferEstimateMs,
+            content: isFileTransfer ? 'file' : 'text',
         });
+        // Anonymous usage totals: the server can't see peer-to-peer sends. Skipped while
+        // disconnected, because socket.io would replay it before the room is re-created.
+        const reportCompleted = (route: 'p2p' | 'relay') => {
+            if (!socketStore.socket?.connected) return;
+            socketStore.socket.emit(SocketEventTypes.SendCompleted, { content: isFileTransfer ? 'file' : 'text', route });
+        };
 
         try {
             // While the receiver chews through keygen, light up the progress
@@ -705,6 +712,7 @@ export default component$(() => {
                 progress.phase = 'Signing file end';
                 const endWire = await packForWire(packMetadataAsPayload({ ciphertextSha256, totalChunks }), signer, wireContext, onSign);
                 channel.send(packFileEndEnvelope(endWire));
+                reportCompleted('p2p');
                 cumulative += signingCost;
                 cumulative += sendingCost;
                 progress.pct = 100;
@@ -727,6 +735,7 @@ export default component$(() => {
                 progress.phase = 'Sending';
                 if (channelOpen) {
                     channel!.send(packTextEnvelope(serialized));
+                    reportCompleted('p2p');
                     progress.detail = 'Direct peer-to-peer';
                     notifySuccess('Encrypted contents sent (peer-to-peer)');
                 } else {
@@ -741,6 +750,7 @@ export default component$(() => {
                         return;
                     }
                     socketStore.socket.emit(SocketEventTypes.SendRoom, { roomId, data: serialized });
+                    reportCompleted('relay');
                     progress.detail = 'Server relay';
                     notifySuccess('Encrypted contents sent (relay)');
                 }

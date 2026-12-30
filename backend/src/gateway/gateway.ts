@@ -2,6 +2,7 @@ import { HttpException, HttpStatus, Logger, OnModuleDestroy, OnModuleInit } from
 import { MessageBody, SubscribeMessage, WebSocketGateway, ConnectedSocket, WebSocketServer } from '@nestjs/websockets';
 import { createHash } from 'crypto';
 import { Socket, Server } from 'socket.io';
+import { AnalyticsService } from 'src/analytics/analytics.service';
 import { ABUSE_LIMITS } from 'src/constants/abuse';
 import { isOriginAllowed } from 'src/constants/origins';
 import { MINUTE_MS } from 'src/constants/time';
@@ -50,7 +51,7 @@ export class RoomGateway implements OnModuleInit, OnModuleDestroy {
     private pendingJoins = new Map<string, { roomId: string; code: string }>();
     private sweeperHandle: NodeJS.Timeout | null = null;
 
-    constructor(private readonly abuseControl: AbuseControlService) { }
+    constructor(private readonly abuseControl: AbuseControlService, private readonly analytics: AnalyticsService) { }
 
     onModuleInit() {
         // Engine.io middleware runs before the connection event; rejecting
@@ -66,6 +67,7 @@ export class RoomGateway implements OnModuleInit, OnModuleDestroy {
         this.server.on('connection', (socket) => {
             const currentId = socket.id;
             this.logger.log(`connect ${currentId}`);
+            this.analytics.count('connections');
             socket.on('disconnect', () => {
                 this.logger.log(`disconnect ${currentId}`);
                 this.pendingJoins.delete(currentId);
@@ -229,6 +231,7 @@ export class RoomGateway implements OnModuleInit, OnModuleDestroy {
             lastActivityAt: now,
         });
         this.abuseControl.noteRoomCreated(creatorIp);
+        this.analytics.count('rooms_created');
         // A sender that reloaded or reconnected must rebuild its WebRTC peers
         // for receivers that were already admitted.
         existingReceiverIds.forEach((id) => client.emit(SocketEventTypes.UserConnected, id));
@@ -302,6 +305,7 @@ export class RoomGateway implements OnModuleInit, OnModuleDestroy {
     onSendStarted(
         @MessageBody('encryptionDuration') encryptionDuration: number,
         @MessageBody('estimatedMs') estimatedMs: number,
+        @MessageBody('content') content: unknown,
         @ConnectedSocket() client: Socket,
     ) {
         if (!this.abuseControl.consume(client, SocketEventTypes.SendStarted)) return;
@@ -314,6 +318,17 @@ export class RoomGateway implements OnModuleInit, OnModuleDestroy {
             .in(room.id)
             .except(client.id)
             .emit(SocketEventTypes.SendStarted, { encryptionDuration, estimatedMs, startedAt: Date.now() });
+        this.analytics.countSendStarted({ encryption: encryptionDuration, content });
+    }
+
+    // Usage totals only: peer-to-peer sends never pass through the server, so
+    // the sender reports how a finished send went. Nothing is relayed.
+    @SubscribeMessage(SocketEventTypes.SendCompleted)
+    onSendCompleted(@MessageBody('content') content: unknown, @MessageBody('route') route: unknown, @ConnectedSocket() client: Socket) {
+        if (!this.abuseControl.consume(client, SocketEventTypes.SendCompleted)) return;
+        const room = this.requireSenderRoom(client);
+        this.touchRoom(room);
+        this.analytics.countSendCompleted({ content, route });
     }
 
     @SubscribeMessage(SocketEventTypes.SendAborted)
@@ -324,6 +339,7 @@ export class RoomGateway implements OnModuleInit, OnModuleDestroy {
         // Tells receivers the sender cancelled the in-flight transfer so they
         // can clear the synchronized progress/timer view.
         this.server.in(room.id).except(client.id).emit(SocketEventTypes.SendAborted, {});
+        this.analytics.count('sends_cancelled');
     }
 
     // --- WebRTC signaling relay (server only brokers; payload stays peer-to-peer) ---
@@ -387,6 +403,7 @@ export class RoomGateway implements OnModuleInit, OnModuleDestroy {
     private admitReceiver(room: Room, client: Socket) {
         this.pendingJoins.delete(client.id);
         client.join(room.id);
+        if (!room.receiverIds.has(client.id)) this.analytics.count('receivers_joined');
         room.receiverIds.add(client.id);
         this.touchRoom(room);
         this.server.to(room.id).except(client.id).emit(SocketEventTypes.UserConnected, client.id);
@@ -396,6 +413,7 @@ export class RoomGateway implements OnModuleInit, OnModuleDestroy {
     private rejectJoin(client: Socket, reason: 'invalid-code') {
         this.pendingJoins.delete(client.id);
         client.emit(SocketEventTypes.JoinRejected, { reason });
+        this.analytics.count('joins_rejected');
     }
 
     // Called whenever the sender registers a code: parked receivers holding a
