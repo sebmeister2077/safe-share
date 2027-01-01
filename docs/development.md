@@ -116,7 +116,7 @@ The backend counts room and send activity and sends hourly totals to PostHog (`b
 | Event | Counts | Caveat |
 | --- | --- | --- |
 | `safeshare_connections` | Sockets opened | Reloads and reconnects count again; a normal transfer has two |
-| `safeshare_rooms_created` | Rooms created | A sender reload creates the room again |
+| `safeshare_rooms_created` | Rooms created | A sender reload or reconnect creates the room again; before the `/share` redirect, crawlers rendering the share page also created rooms (see [Crawlers and room pages](#crawlers-and-room-pages)) |
 | `safeshare_receivers_joined` | Receivers admitted with a valid code | |
 | `safeshare_joins_rejected` | Expired or invalid links | |
 | `safeshare_sends_started` | Clicks on Send that began a transfer, by `encryption` (`fast`, `medium`, `high`) and `content` (`text`, `file`) | Includes sends that later fail or are cancelled |
@@ -124,6 +124,10 @@ The backend counts room and send activity and sends hourly totals to PostHog (`b
 | `safeshare_sends_cancelled` | Sends the sender aborted | Failed sends ≈ started − completed − cancelled |
 
 An unrecognised label value is counted as `unknown` (e.g. a tab still running an older client).
+
+#### Crawlers and room pages
+
+Opening `/share/<id>` in any browser that runs JavaScript creates a room, and that includes JS-rendering crawlers. So the site never puts a room id in server-rendered HTML: links go to `/share` (`client/src/routes/share/index.tsx`), which redirects to a fresh `/share/<id>` with `Cache-Control: no-store`. The links also carry `rel="nofollow"`, and `client/public/robots.txt` disallows `/share` and `/receive/`. Cloudflare's managed robots.txt adds its rules in front of this file, and the longer `Disallow` path wins over its `Allow: /`. Until 2027-01 the header linked to a random `/share/<id>` on every render, which inflated `rooms_created` with rooms nobody joined.
 
 Each event is one total for the hour, so **chart the sum of the `count` property**, not the number of events or unique users: *Insights → Trends → event → Property value (sum) → `count`*, with a breakdown by `encryption`, `content` or `route`.
 

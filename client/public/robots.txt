@@ -1,0 +1,4 @@
+# Room pages: every /share visit opens a room on the server, so crawlers must stay out.
+User-agent: *
+Disallow: /share
+Disallow: /receive/

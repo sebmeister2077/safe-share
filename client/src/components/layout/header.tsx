@@ -1,12 +1,10 @@
 import { component$ } from '@builder.io/qwik';
 import { Link, useLocation } from '@builder.io/qwik-city';
-import { nanoid } from 'nanoid';
 import LogoMark from './LogoMark';
 import styles from './header.module.css';
 
 export default component$(() => {
     const loc = useLocation();
-    const newUrl = '/share/' + nanoid();
     const onShare = loc.url.pathname.startsWith('/share');
 
     return (
@@ -25,7 +23,7 @@ export default component$(() => {
                     <a href="/#faq" class={styles.navLink}>
                         FAQ
                     </a>
-                    <Link href={newUrl} class={`${styles.cta} ${onShare ? styles.ctaActive : ''}`}>
+                    <Link href="/share" rel="nofollow" class={`${styles.cta} ${onShare ? styles.ctaActive : ''}`}>
                         {onShare ? 'New room' : 'Share a secret'}
                     </Link>
                 </nav>
